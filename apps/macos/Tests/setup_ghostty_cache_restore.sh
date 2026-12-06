@@ -139,6 +139,10 @@ case "${1:-}" in
             zig-out/share/terminfo \
             zig-out/include/ghostty \
             zig-out/lib
+        # A decomposable name in NFC: bsdtar on macOS writes it in NFD, so the content
+        # digest must survive the tar round trip.
+        mkdir -p zig-out/share/ghostty/themes
+        : > "zig-out/share/ghostty/themes/$(python3 -c 'print("Nymph\u00e9as")')"
         : > zig-out/include/ghostty/vt.h
         : > zig-out/lib/libghostty-vt.a
         cp "$SPACES_TEST_FAKE_VT_LIB" "zig-out/lib/$SPACES_TEST_FAKE_VT_LIB_NAME"
