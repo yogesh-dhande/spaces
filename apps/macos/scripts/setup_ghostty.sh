@@ -408,8 +408,13 @@ link_ghosttyvt_ios_archives() {
 
 # One digest over the four artifact trees the manifest's install_paths name, in a
 # fixed order: every regular file contributes its path and content, every symlink
-# its path and target, with the file list ordered by raw path bytes so the digest
-# is reproducible on any host.
+# its path and target, with the file list ordered by path bytes so the digest is
+# reproducible on any host.
+#
+# Paths and symlink targets are hashed in NFC. macOS tar writes names with
+# decomposable characters in NFD while the installed tree holds them in NFC, and
+# APFS treats both spellings as one name, so the digest describes the tree, not one
+# archiver's spelling of it.
 #
 # This is an INTEGRITY field, deliberately not part of artifact_validity_fields: a
 # cache key has to be derivable before the content it names exists, while this can
@@ -431,8 +436,13 @@ artifact_content_digest() {
 import hashlib
 import os
 import sys
+import unicodedata
 
 CHUNK = 1024 * 1024
+
+
+def nfc_bytes(text):
+    return os.fsencode(unicodedata.normalize("NFC", text))
 
 
 def tree_entries(root):
@@ -443,7 +453,7 @@ def tree_entries(root):
         rel, path = stack.pop()
         with os.scandir(path) as scan:
             for entry in scan:
-                name = os.fsencode(entry.name)
+                name = nfc_bytes(entry.name)
                 child_rel = rel + b"/" + name if rel else name
                 if entry.is_symlink():
                     found.append((child_rel, b"symlink", entry.path))
@@ -466,7 +476,7 @@ for spec in sys.argv[1:]:
     for rel, kind, path in tree_entries(root):
         digest.update(label_bytes + b"/" + rel + b"\0" + kind + b"\0")
         if kind == b"symlink":
-            target = os.fsencode(os.readlink(path))
+            target = nfc_bytes(os.readlink(path))
             digest.update(target + b"\0")
             continue
         file_digest = hashlib.sha256()
