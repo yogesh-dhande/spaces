@@ -135,6 +135,7 @@ extension SpacesDeviceTerminalLinkArtifactKind {
     private let openSource: String
     private let onAuthenticationRequired: @MainActor @Sendable (String) -> Void
     private let onOpenTerminalDeepLink: @MainActor @Sendable (SpacesTerminalDeepLink) -> Void
+    private let loopbackForwarding: TerminalLoopbackForwarding
     /// Suspends until the app shell's own foreground work has re-raced this device's endpoint candidates
     /// and cached the winner, and returns at once when the shell owes no such refresh. The foreground
     /// redial waits behind it: a stream dials one candidate per attempt, so redialing before the refresh
@@ -198,11 +199,13 @@ extension SpacesDeviceTerminalLinkArtifactKind {
     var linkPreviewErrorMessage: String?
     var linkPreview: TerminalLinkPreview?
     var safariLink: TerminalSafariLink?
-    /// Set when a tapped terminal link resolves to a loopback host (e.g. `http://localhost:3000`):
-    /// that address only makes sense on the session's host Mac, so this shows an explanatory banner
-    /// instead of attempting a resolve round trip or a preview. Cleared at the start of the next link
-    /// open attempt and on stop/auth-failure resets, alongside `linkPreviewErrorMessage`.
+    /// Set when a tapped link cannot be opened for a reason the user should read but not act on, e.g. a
+    /// loopback link whose port nothing listens on. Cleared at the start of the next link open attempt and
+    /// on stop/auth-failure resets, alongside `linkPreviewErrorMessage`.
     var linkNotice: String?
+    /// Set when a tapped loopback link's port is already taken on this iPhone; the terminal view asks
+    /// whether to open it at another port.
+    var portForwardClash: PortForwardClashPrompt?
     /// A tapped link the user has not yet said to open; the terminal view asks in an action sheet.
     var pendingLinkConfirmation: TerminalLinkConfirmation?
     /// A program-supplied link the untrusted-link policy refused; the terminal view says so in an alert.
@@ -828,7 +831,6 @@ extension SpacesDeviceTerminalLinkArtifactKind {
     /// storage before rendering, unlike image/video/PDF which QuickLook streams from disk; this caps
     /// that download so an oversized log file can't stall the preview or balloon device storage.
     private static let textPreviewByteCountLimit: Int64 = 4 * 1024 * 1024
-    private static let loopbackLinkNoticeMessage = "This address runs on the session's host machine and isn't reachable from this device yet."
 
     /// Which step of the composed-send burst (see `enqueueComposedInputSend`) a failure occurred in, so
     /// `finishComposedSend` can surface a message that matches what actually happened rather than always
@@ -847,8 +849,10 @@ extension SpacesDeviceTerminalLinkArtifactKind {
         isDemoMode: Bool = false, openSource: String = "list", retainedScreens: TerminalRetainedScreenStore = TerminalRetainedScreenStore(),
         remoteMediaDownloader: @escaping @Sendable (URL, SpacesDeviceTerminalLinkArtifactKind) async throws -> URL = TerminalViewerModel
             .defaultRemoteMediaDownloader, linkPreviewCacheDirectory: URL? = nil,
-        openSystemURL: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0, options: [:], completionHandler: nil) }
+        openSystemURL: @escaping @MainActor (URL) -> Void = { UIApplication.shared.open($0, options: [:], completionHandler: nil) },
+        loopbackForwarding: TerminalLoopbackForwarding = .unavailable
     ) {
+        self.loopbackForwarding = loopbackForwarding
         self.openSystemURL = openSystemURL
         self.session = session
         self.settings = settings
@@ -2839,6 +2843,42 @@ extension SpacesDeviceTerminalLinkArtifactKind {
 
     func dismissSafariLink() { safariLink = nil }
 
+    /// Forwards the loopback port a link names from the session's host to this iPhone, then shows the page
+    /// in the Safari cover. The URL opens unchanged unless the user picked another local port.
+    ///
+    /// The forward can take a while, so the result is dropped when a newer link open (or a reset) began
+    /// meanwhile: it would otherwise present Safari or the clash alert over the newer link's UI. The
+    /// forward itself stays, as it is harmless and a repeat of the link reuses it.
+    private func openLoopbackLink(_ url: URL, localPort: Int?) async {
+        let remotePort = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+        let requestGeneration = beginLinkPreviewRequest()
+        let outcome = await loopbackForwarding.forward(remotePort, localPort)
+        guard !Task.isCancelled, isCurrentLinkPreviewRequest(requestGeneration) else { return }
+        switch outcome {
+        case .forwarded(let forward): safariLink = TerminalSafariLink(id: "forward-\(UUID().uuidString)", url: forward.rewritten(url))
+        case .nothingListening(let deviceName, let remotePort):
+            linkNotice = SpacesPortForwardOutcome.nothingListeningMessage(deviceName: deviceName, remotePort: remotePort)
+        case .localPortInUse(let clash): portForwardClash = PortForwardClashPrompt(clash: clash, url: url)
+        case .failed(let message): linkNotice = message
+        }
+    }
+
+    /// The clash alert's "Use N": opens the same link through the suggested local port. Takes the prompt the
+    /// alert was showing because the alert's own dismissal clears `portForwardClash` around the button.
+    func usePortForwardClashSuggestion(_ prompt: PortForwardClashPrompt) async {
+        guard let suggested = prompt.clash.suggestedLocalPort else { return }
+        portForwardClash = nil
+        await openLoopbackLink(prompt.url, localPort: suggested)
+    }
+
+    func dismissPortForwardClash() { portForwardClash = nil }
+
+    /// The clash alert's "Show Ports".
+    func showPortsFromClash() {
+        portForwardClash = nil
+        loopbackForwarding.showPorts()
+    }
+
     func dismissPendingLinkConfirmation() { pendingLinkConfirmation = nil }
 
     func dismissBlockedLink() { blockedLink = nil }
@@ -2927,9 +2967,10 @@ extension SpacesDeviceTerminalLinkArtifactKind {
             linkNotice = nil
             return
         }
-        if case .loopbackURL = route {
+        if case .loopbackURL(let url) = route {
             cancelAndClearLinkPreviewState()
-            linkNotice = Self.loopbackLinkNoticeMessage
+            linkNotice = nil
+            await openLoopbackLink(url, localPort: nil)
             return
         }
         if case .spacesTerminal(let deepLink) = route {

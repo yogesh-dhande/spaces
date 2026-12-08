@@ -252,6 +252,8 @@ private struct DeviceSyncState {
     // Resources sidebar row
     private var resourcesHeaderStack: NSStackView?
     private var resourcesRowRail: NSView?
+    private var portsHeaderStack: NSStackView?
+    private var portsRowRail: NSView?
 
     // Prompts sidebar row
     private var promptsHeaderStack: NSStackView?
@@ -1238,6 +1240,7 @@ private struct DeviceSyncState {
         for removal in outcome.removed {
             removal.client.stop()
             host.browserSessions.stopRemoteBrowserForwards(deviceID: removal.deviceID)
+            host.ports.stopForwards(deviceID: removal.deviceID)
         }
         guard !outcome.devicesToOpen.isEmpty else { return }
         let clientApp = SpacesDeviceClient.macOSClientApp(appVersion: AppVersion.short)
@@ -1474,6 +1477,7 @@ private struct DeviceSyncState {
                 }
                 updateAlertsSidebarBadge()
                 host.browserSessions.stopRemoteBrowserForwards(deviceID: deviceID)
+                host.ports.stopForwards(deviceID: deviceID)
                 return
             }
             // Adopted ahead of the unchanged-check below, because the record and the overview change
@@ -1625,6 +1629,7 @@ private struct DeviceSyncState {
             host.deviceModel.deviceSections[index].loadState = .offline(reason)
             host.daemonUpdate.reconcileCompatibilityBlock(deviceID: deviceID)
             host.browserSessions.stopRemoteBrowserForwards(deviceID: deviceID)
+            host.ports.stopForwards(deviceID: deviceID)
         }
         applySidebarDataChange()
         updateAlertsSidebarBadge()
@@ -1645,6 +1650,8 @@ private struct DeviceSyncState {
             host.showResourcesDetail()
         } else if host.showingUsage {
             host.showUsageDetail()
+        } else if host.showingPorts {
+            host.showPortsDetail()
         } else if host.showingPrompts {
             host.showPromptsDetail()
         } else if host.showingSessions {
@@ -1989,7 +1996,8 @@ private struct DeviceSyncState {
             let target = AppKitController.sidebarArrowSelectionTarget(
                 visibleWorkspaceIDsByProject: visibleWorkspaceIDsByProject, hiddenWorkspaceIDs: [], selectedProjectID: host.selectedProjectID,
                 selectedWorkspaceID: host.selectedWorkspaceID, showingAlerts: host.showingAlerts, showingAutomations: host.showingAutomations,
-                showingResources: host.showingResources, showingUsage: host.showingUsage, showingPrompts: host.showingPrompts,
+                showingResources: host.showingResources, showingPorts: host.showingPorts, showingUsage: host.showingUsage,
+                showingPrompts: host.showingPrompts,
                 showingSessions: host.showingSessions, direction: direction)
         else { return false }
         if case .workspace(let workspaceID) = target, findWorkspace(id: workspaceID) == nil { return false }
@@ -2000,6 +2008,7 @@ private struct DeviceSyncState {
             case .automations: host.showAutomationsDetail()
             case .resources: host.showResourcesDetail()
             case .usage: host.showUsageDetail()
+            case .ports: host.showPortsDetail()
             case .prompts: host.showPromptsDetail()
             case .sessions: host.showSessionsDetail()
             case .workspace(let workspaceID):
@@ -3300,7 +3309,8 @@ private struct DeviceSyncState {
             host.showingSettings = false
             if AppKitController.sidebarClearedSelectionPresentsPlaceholder(
                 showingAlerts: host.showingAlerts, showingAutomations: host.showingAutomations, showingResources: host.showingResources,
-                showingUsage: host.showingUsage, showingPrompts: host.showingPrompts, showingSessions: host.showingSessions)
+                showingPorts: host.showingPorts, showingUsage: host.showingUsage, showingPrompts: host.showingPrompts,
+                showingSessions: host.showingSessions)
             {
                 host.showPlaceholder(presentation: .userNavigation)
             }
@@ -3739,6 +3749,59 @@ private struct DeviceSyncState {
         header.layer?.backgroundColor = NSColor.clear.cgColor
         resourcesRowRail?.isHidden = !host.showingResources
         if let rail = resourcesRowRail {
+            bindAppearanceReactiveLayer(rail) { [weak self] view in view.layer?.backgroundColor = self?.sidebarSelectionRailColor().cgColor }
+        }
+    }
+
+    func makePortsSidebarRow() -> NSView {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.setAccessibilityIdentifier("sidebar-ports")
+
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: "Ports")?.withSymbolConfiguration(
+            .init(pointSize: 11, weight: .medium))
+        icon.contentTintColor = .secondaryLabelColor
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+
+        let titleLabel = NSTextField(labelWithString: "Ports")
+        titleLabel.font = Typography.controlLabel
+        titleLabel.textColor = .labelColor
+
+        let header = NSStackView(views: [icon, titleLabel, NSView(), makeSidebarBadgeTrailingSlot()])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 6
+        header.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        header.wantsLayer = true
+        header.layer?.cornerRadius = UIRadius.regular
+        header.translatesAutoresizingMaskIntoConstraints = false
+        portsHeaderStack = header
+        header.addGestureRecognizer(NSClickGestureRecognizer(target: host, action: #selector(AppKitController.portsRowClicked)))
+
+        container.addSubview(header)
+        let rail = NSView()
+        rail.translatesAutoresizingMaskIntoConstraints = false
+        rail.wantsLayer = true
+        rail.isHidden = true
+        container.addSubview(rail)
+        portsRowRail = rail
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: container.topAnchor), header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: container.trailingAnchor), header.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            rail.leadingAnchor.constraint(equalTo: container.leadingAnchor), rail.widthAnchor.constraint(equalToConstant: 2),
+            rail.topAnchor.constraint(equalTo: header.topAnchor), rail.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+        ])
+        updatePortsRowAppearance()
+        return container
+    }
+
+    func updatePortsRowAppearance() {
+        guard let header = portsHeaderStack else { return }
+        header.layer?.borderWidth = 0
+        header.layer?.backgroundColor = NSColor.clear.cgColor
+        portsRowRail?.isHidden = !host.showingPorts
+        if let rail = portsRowRail {
             bindAppearanceReactiveLayer(rail) { [weak self] view in view.layer?.backgroundColor = self?.sidebarSelectionRailColor().cgColor }
         }
     }

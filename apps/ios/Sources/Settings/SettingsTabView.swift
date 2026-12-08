@@ -1,7 +1,7 @@
 import SwiftUI
 import spacesterminalcore
 
-enum SpacesMobileSettingsRoute: Hashable { case pairedDevices }
+enum SpacesMobileSettingsRoute: Hashable { case pairedDevices, ports }
 
 /// Settings tab: connection, appearance, and version in the shared band language.
 struct SettingsTabView: View {
@@ -20,6 +20,11 @@ struct SettingsTabView: View {
                             Text("\(model.pairedDevices.count)").font(.system(size: 12)).foregroundStyle(Theme.mutedSecondary).monospacedDigit()
                         }
                     }
+                    settingsGroup("Ports") {
+                        navigationRow(label: "Ports", identifier: "settings.ports.open", destination: .ports) {
+                            Text("\(model.portForwarding.manager.forwards.count) open").font(.system(size: 12)).foregroundStyle(Theme.mutedSecondary)
+                        }
+                    }
                     notificationsGroup
                     SubscriptionSettingsSection(store: subscription)
                     appearanceGroup
@@ -30,11 +35,19 @@ struct SettingsTabView: View {
                 .navigationDestination(for: SpacesMobileSettingsRoute.self) { route in
                     switch route {
                     case .pairedDevices: PairedDevicesView(model: model)
+                    case .ports: PortsView(model: model)
                     }
                 }
-        }.accessibilityIdentifier("tab.settings").task { presentPairedDevicesIfRequested(model.isShowingConnectionSettings) }.onChange(
-            of: model.isShowingConnectionSettings
-        ) { _, isShowing in presentPairedDevicesIfRequested(isShowing) }.onChange(of: path) { _, newPath in
+        }.accessibilityIdentifier("tab.settings").onChange(of: model.isShowingPorts, initial: true) { _, isShowing in
+            // `initial`: a request raised before this tab first appeared (Show Ports from a terminal
+            // alert while Settings was never opened) would otherwise sit unconsumed with the flag stuck
+            // true, and every later request would see no change.
+            guard isShowing else { return }
+            model.isShowingPorts = false
+            if !path.contains(.ports) { path.append(.ports) }
+        }.task { presentPairedDevicesIfRequested(model.isShowingConnectionSettings) }.onChange(of: model.isShowingConnectionSettings) {
+            _, isShowing in presentPairedDevicesIfRequested(isShowing)
+        }.onChange(of: path) { _, newPath in
             guard !newPath.contains(.pairedDevices), model.isShowingConnectionSettings else { return }
             model.isShowingConnectionSettings = false
             model.clearPendingPairingLink()

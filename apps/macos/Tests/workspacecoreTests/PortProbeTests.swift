@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import XCTest
+import spacesterminalcore
 
 @testable import workspacecore
 
@@ -59,17 +60,24 @@ final class PortProbeTests: XCTestCase {
         let listener = try XCTUnwrap(openTestSocket(.ipv4Any, listening: true))
         defer { listener.close() }
 
-        let holder = try XCTUnwrap(PortHolderLookup.holder(ofPort: listener.port))
+        let holder = try XCTUnwrap(ListeningTCPSocketEnumerator.holder(ofPort: listener.port))
 
         var name = [CChar](repeating: 0, count: 256)
         XCTAssertGreaterThan(proc_name(getpid(), &name, UInt32(name.count)), 0)
-        XCTAssertEqual(holder, PortHolder(pid: getpid(), name: String(cString: name)))
+        XCTAssertEqual(holder, ListeningTCPSocket(port: listener.port, processID: getpid(), processName: String(cString: name)))
+    }
+
+    func testHolderLookupNamesThisProcessForABoundNotListeningSocket() throws {
+        let placeholder = try XCTUnwrap(openTestSocket(.placeholder, listening: false))
+        defer { placeholder.close() }
+
+        XCTAssertEqual(ListeningTCPSocketEnumerator.holder(ofPort: placeholder.port)?.processID, getpid())
     }
 
     func testHolderLookupFindsNothingForAFreePort() throws {
         let socket = try XCTUnwrap(openTestSocket(.ipv4Any))
         let port = socket.port
         socket.close()
-        XCTAssertNil(PortHolderLookup.holder(ofPort: port))
+        XCTAssertNil(ListeningTCPSocketEnumerator.holder(ofPort: port))
     }
 }

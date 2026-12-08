@@ -5234,6 +5234,34 @@ final class TerminalPaneBannerTests: XCTestCase {
         XCTAssertNil(banner.debugActionTitle, "a kind with no action must clear whatever action the previous notice showed")
     }
 
+    /// An action notice shows its actions beside the message; picking one dismisses the banner first so an
+    /// action that presents a banner of its own (a retry's progress) is not wiped by the dismissal.
+    @MainActor func testActionNoticeShowsItsActionsAndDismissesBeforeRunningOne() {
+        let (banner, _) = makeBanner()
+        var picked: [String] = []
+        var visibleWhenRun: [Bool] = []
+        banner.showNotice(
+            "Port 4321 is in use.",
+            actions: [
+                TerminalPaneBannerAction(title: "Use 4322 instead") {
+                    picked.append("use")
+                    visibleWhenRun.append(banner.debugIsVisible)
+                }, TerminalPaneBannerAction(title: "Show ports") { picked.append("show") },
+            ])
+        XCTAssertEqual(banner.debugMessage, "Port 4321 is in use.")
+        XCTAssertEqual(banner.debugActionTitle, "Use 4322 instead")
+        XCTAssertEqual(banner.debugSecondaryActionTitle, "Show ports")
+
+        banner.debugTapAction()
+        XCTAssertEqual(picked, ["use"])
+        XCTAssertEqual(visibleWhenRun, [false], "the banner is dismissed before the action runs")
+
+        banner.showNotice("Again.", actions: [TerminalPaneBannerAction(title: "Only") {}])
+        XCTAssertNil(banner.debugSecondaryActionTitle)
+        banner.showNotice("Plain notice.")
+        XCTAssertNil(banner.debugActionTitle, "a plain notice carries no actions")
+    }
+
     @MainActor func testDismissHidesBannerWhenNoPersistentNoticeIsSet() {
         let (banner, _) = makeBanner()
         banner.showNotice("Heads up.")

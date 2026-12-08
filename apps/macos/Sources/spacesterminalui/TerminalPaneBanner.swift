@@ -27,6 +27,10 @@ public struct TerminalPaneBannerAction: Sendable {
     func showError(_ message: String)
     /// Shows a transient notice banner (dismisses on click or after a few seconds).
     func showNotice(_ message: String)
+    /// Shows a transient notice with up to two actions beside the message. It stays until the user picks an
+    /// action or dismisses it, or for a longer timeout than a plain notice, so there is time to choose;
+    /// picking an action dismisses the banner before running the action.
+    func showNotice(_ message: String, actions: [TerminalPaneBannerAction])
     /// Clears the transient banner, falling back to the persistent notice when one is set.
     func dismiss()
     /// Sets the pane's persistent notice — shown whenever no transient banner is up, and never
@@ -111,7 +115,7 @@ public struct TerminalPaneBannerAction: Sendable {
 }
 
 @MainActor public final class TerminalPaneBanner: TerminalPaneBannerPresenting {
-    private enum TransientMode { case progress, error, notice }
+    private enum TransientMode { case progress, error, notice, actionNotice }
 
     /// Thin hairline for the ordinary banner; the stopped-state banner gets a full point of tinted
     /// border, since it is competing with a whole terminal surface for the eye.
@@ -119,18 +123,21 @@ public struct TerminalPaneBannerAction: Sendable {
     private static let stoppedBorderWidth: CGFloat = 1
 
     private static let autoDismissDelay: Duration = .seconds(6)
+    private static let actionNoticeDismissDelay: Duration = .seconds(30)
 
     private let container = TerminalPaneBannerContainerView()
     private let spinner = NSProgressIndicator()
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private let actionButton = NSButton()
+    private let secondaryActionButton = NSButton()
     private let cancelButton = NSButton()
     private let clickRecognizer = NSClickGestureRecognizer()
 
     private var transientMode: TransientMode?
     private var persistentNotice: TerminalPaneBannerNotice?
     private var persistentAction: TerminalPaneBannerAction?
+    private var transientActions: [TerminalPaneBannerAction] = []
     /// Color `applyPersistentAction` renders the Retry title in, kept alongside the plain foreground
     /// colors `applyTransientChrome`/`applyPersistentChrome` set for the rest of the banner's controls
     /// (`label.textColor`, `iconView.contentTintColor`) rather than on `actionButton.contentTintColor`:
@@ -180,10 +187,18 @@ public struct TerminalPaneBannerAction: Sendable {
         scheduleAutoDismiss()
     }
 
+    public func showNotice(_ message: String, actions: [TerminalPaneBannerAction]) {
+        onCancel = { [weak self] in self?.dismiss() }
+        transientActions = Array(actions.prefix(2))
+        presentTransient(.actionNotice, message: message)
+        scheduleAutoDismiss(after: Self.actionNoticeDismissDelay)
+    }
+
     public func dismiss() {
         autoDismissTask?.cancel()
         autoDismissTask = nil
         onCancel = nil
+        transientActions = []
         transientMode = nil
         render()
     }
@@ -225,6 +240,7 @@ public struct TerminalPaneBannerAction: Sendable {
     private func presentTransient(_ mode: TransientMode, message: String) {
         autoDismissTask?.cancel()
         autoDismissTask = nil
+        if mode != .actionNotice { transientActions = [] }
         transientMode = mode
         render(transientMessage: message)
     }
@@ -232,7 +248,11 @@ public struct TerminalPaneBannerAction: Sendable {
     /// Single render path for both state layers.
     private func render(transientMessage: String? = nil) {
         if let transientMode {
-            if let transientMessage { label.stringValue = transientMessage }
+            if let transientMessage {
+                label.stringValue = transientMessage
+                // A long message truncates in the one-line banner; the tooltip carries all of it.
+                label.toolTip = transientMessage
+            }
             applyTransientChrome(transientMode)
             container.isHidden = false
             applyClickPolicy()
@@ -244,8 +264,10 @@ public struct TerminalPaneBannerAction: Sendable {
             return
         }
         label.stringValue = persistentNotice.message
+        label.toolTip = nil
         applyPersistentChrome(persistentNotice.kind)
         applyPersistentAction(persistentAction)
+        secondaryActionButton.isHidden = true
         container.isHidden = false
         applyClickPolicy()
     }
@@ -260,7 +282,7 @@ public struct TerminalPaneBannerAction: Sendable {
             container.clickPolicy = .whole
             return
         }
-        let controls = [actionButton, cancelButton].filter { !$0.isHidden }
+        let controls = [actionButton, secondaryActionButton, cancelButton].filter { !$0.isHidden }
         container.clickPolicy = controls.isEmpty ? .passThrough : .controlsOnly(controls)
     }
 
@@ -275,12 +297,13 @@ public struct TerminalPaneBannerAction: Sendable {
         switch mode {
         case .progress: break
         case .error: applyIcon("exclamationmark.triangle.fill", description: "Error", tint: .activeTheme(\.statusFailed))
-        case .notice: applyIcon("info.circle.fill", description: "Notice", tint: .secondaryLabelColor)
+        case .notice, .actionNotice: applyIcon("info.circle.fill", description: "Notice", tint: .secondaryLabelColor)
         }
-        cancelButton.isHidden = mode != .progress
-        // A transient banner's only action is Cancel; a persistent notice's action button lives in the
-        // same trailing slot (see `buildUI`), so the two are never shown together.
-        actionButton.isHidden = true
+        cancelButton.isHidden = mode != .progress && mode != .actionNotice
+        // A progress banner's only action is Cancel; a persistent notice's action button lives in the
+        // same trailing slot (see `buildUI`), so the two are never shown together. An action notice
+        // shows its own actions there and a dismiss button.
+        applyTransientActions(mode == .actionNotice ? transientActions : [])
     }
 
     /// One chrome for every stopped state. The sidebar draws a cleanly-exited target and a crashed
@@ -336,6 +359,13 @@ public struct TerminalPaneBannerAction: Sendable {
         actionButton.isHidden = action == nil
     }
 
+    private func applyTransientActions(_ actions: [TerminalPaneBannerAction]) {
+        for (button, action) in [(actionButton, actions.first), (secondaryActionButton, actions.dropFirst().first)] {
+            button.attributedTitle = Self.actionButtonAttributedTitle(action?.title ?? "", color: actionButtonColor)
+            button.isHidden = action == nil
+        }
+    }
+
     /// Bold, underlined attributed title for the persistent notice's one recovery action (Retry).
     /// `NSFont.systemFont(ofSize:weight:)` rather than `NSFontManager.convert(_:toHaveTrait:)`: the
     /// action button's font is the system font, which exposes weight directly, so asking for `.bold`
@@ -361,10 +391,10 @@ public struct TerminalPaneBannerAction: Sendable {
         iconView.contentTintColor = tint
     }
 
-    private func scheduleAutoDismiss() {
+    private func scheduleAutoDismiss(after delay: Duration = TerminalPaneBanner.autoDismissDelay) {
         autoDismissTask?.cancel()
         autoDismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.autoDismissDelay)
+            try? await Task.sleep(for: delay)
             guard let self, !Task.isCancelled else { return }
             self.dismiss()
         }
@@ -372,7 +402,20 @@ public struct TerminalPaneBannerAction: Sendable {
 
     @objc private func cancelAction() { onCancel?() }
 
-    @objc private func persistentActionTapped() { persistentAction?.handler() }
+    @objc private func persistentActionTapped() {
+        if transientMode == .actionNotice { runTransientAction(at: 0) } else { persistentAction?.handler() }
+    }
+
+    @objc private func secondaryActionTapped() { runTransientAction(at: 1) }
+
+    /// Dismisses first: the action may present a banner of its own (a progress banner for a retry), which
+    /// a dismissal after it would wipe.
+    private func runTransientAction(at index: Int) {
+        guard transientActions.indices.contains(index) else { return }
+        let action = transientActions[index]
+        dismiss()
+        action.handler()
+    }
 
     @objc private func handleClick() {
         // Only a transient notice dismisses on click: a progress banner's only click target is
@@ -428,6 +471,16 @@ public struct TerminalPaneBannerAction: Sendable {
         actionButton.setAccessibilityIdentifier("terminal-pane-banner-action")
         actionButton.isHidden = true
 
+        secondaryActionButton.translatesAutoresizingMaskIntoConstraints = false
+        secondaryActionButton.bezelStyle = .inline
+        secondaryActionButton.isBordered = false
+        secondaryActionButton.target = self
+        secondaryActionButton.action = #selector(secondaryActionTapped)
+        secondaryActionButton.setButtonType(.momentaryPushIn)
+        secondaryActionButton.setContentHuggingPriority(.required, for: .horizontal)
+        secondaryActionButton.setAccessibilityIdentifier("terminal-pane-banner-secondary-action")
+        secondaryActionButton.isHidden = true
+
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
         cancelButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Cancel")
         cancelButton.imagePosition = .imageOnly
@@ -443,7 +496,7 @@ public struct TerminalPaneBannerAction: Sendable {
         // `detachesHiddenViews` collapses whichever of `actionButton`/`cancelButton` is hidden, so the
         // trailing-most visible one always sits at the stack's end: the two never occupy the slot at
         // once (see `applyTransientChrome`/`applyPersistentAction`).
-        let stack = NSStackView(views: [spinner, iconView, label, actionButton, cancelButton])
+        let stack = NSStackView(views: [spinner, iconView, label, actionButton, secondaryActionButton, cancelButton])
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -497,4 +550,6 @@ public struct TerminalPaneBannerAction: Sendable {
     }
 
     func debugTapAction() { persistentActionTapped() }
+    func debugTapSecondaryAction() { secondaryActionTapped() }
+    var debugSecondaryActionTitle: String? { secondaryActionButton.isHidden ? nil : secondaryActionButton.title }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import os
+import spacesdevicecore
 
 /// Lifecycle status of the loopback browser proxy, surfaced so the UI can show whether the local
 /// listener is up or why it failed to bind.
@@ -129,7 +130,7 @@ actor SpacesMobileBrowserProxy {
     private func makeListener() throws -> NWListener {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw BrowserProxyConnectionIO.IOError.cancelled }
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw SpacesNWConnectionIO.IOError.cancelled }
         // Keep host and port separate: the endpoint constrains the listener to loopback, while
         // NWListener(using:on:) owns the fixed-port bind.
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
@@ -147,7 +148,7 @@ actor SpacesMobileBrowserProxy {
 
     private func waitUntilReady(_ listener: NWListener) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            let resume = BrowserProxyOneShot(continuation)
+            let resume = SpacesOneShotContinuation(continuation)
             listener.stateUpdateHandler = { state in
                 switch state {
                 case .ready: resume.resume(returning: ())
@@ -157,7 +158,7 @@ actor SpacesMobileBrowserProxy {
                     // failure that feeds the start() retry/backoff loop.
                     resume.resume(throwing: error)
                 case .failed(let error): resume.resume(throwing: error)
-                case .cancelled: resume.resume(throwing: BrowserProxyConnectionIO.IOError.cancelled)
+                case .cancelled: resume.resume(throwing: SpacesNWConnectionIO.IOError.cancelled)
                 default: break
                 }
             }
@@ -175,7 +176,7 @@ actor SpacesMobileBrowserProxy {
     private func serve(_ session: BrowserProxySession) async {
         let client = session.client
         let parser: BrowserProxyHTTPHeadParser
-        do { parser = try await BrowserProxyConnectionIO.withTimeout(Self.headReadTimeout) { try await Self.readHead(from: client) } } catch {
+        do { parser = try await SpacesNWConnectionIO.withTimeout(Self.headReadTimeout) { try await Self.readHead(from: client) } } catch {
             // Malformed, oversized, or slow head: nothing routable, so just drop the connection.
             teardown(session.id)
             return
@@ -204,8 +205,8 @@ actor SpacesMobileBrowserProxy {
             return
         }
 
-        let opened: OpenedTunnel
-        do { opened = try await dialer.openTunnel(to: target) } catch let error as BrowserTunnelError {
+        let opened: SpacesOpenedTunnel
+        do { opened = try await dialer.openTunnel(to: target) } catch let error as SpacesTunnelError {
             let response: Data
             if error.code == .serviceNotRunning {
                 response = BrowserProxyErrorResponse.serviceUnavailable(
@@ -252,8 +253,8 @@ actor SpacesMobileBrowserProxy {
         }
 
         do {
-            if !opened.residual.isEmpty { try await BrowserProxyConnectionIO.send(opened.residual, on: client) }
-            try await BrowserProxyConnectionIO.send(
+            if !opened.residual.isEmpty { try await SpacesNWConnectionIO.send(opened.residual, on: client) }
+            try await SpacesNWConnectionIO.send(
                 parser.consumedBytes(
                     droppingCookieNamed: BrowserProxyRequest.cookieName, forcingConnectionClose: !parser.isUpgradeRequest, bodyLimit: bodyLimit),
                 on: opened.connection)
@@ -268,10 +269,10 @@ actor SpacesMobileBrowserProxy {
     private static func readHead(from client: NWConnection) async throws -> BrowserProxyHTTPHeadParser {
         var parser = BrowserProxyHTTPHeadParser()
         while !parser.isComplete {
-            let chunk = try await BrowserProxyConnectionIO.receiveChunk(from: client)
+            let chunk = try await SpacesNWConnectionIO.receiveChunk(from: client)
             if !chunk.data.isEmpty { try parser.append(chunk.data) }
             if parser.isComplete { break }
-            if chunk.isComplete { throw BrowserProxyConnectionIO.IOError.closedBeforeResponse }
+            if chunk.isComplete { throw SpacesNWConnectionIO.IOError.closedBeforeResponse }
         }
         return parser
     }
@@ -298,9 +299,7 @@ actor SpacesMobileBrowserProxy {
         }
         let client = session.client
         let id = session.id
-        let coordinator = BrowserProxyRelayCoordinator { Task { await self.teardown(id) } }
-        Self.pump(from: client, to: tunnel, coordinator: coordinator)
-        Self.pump(from: tunnel, to: client, coordinator: coordinator)
+        SpacesConnectionRelay.splice(client, tunnel) { Task { await self.teardown(id) } }
     }
 
     /// Normal HTTP browser connections use this instead of a raw client->service splice so a
@@ -312,51 +311,20 @@ actor SpacesMobileBrowserProxy {
         }
         let client = session.client
         let id = session.id
-        let coordinator = BrowserProxyRelayCoordinator { Task { await self.teardown(id) } }
+        let coordinator = SpacesRelayCoordinator { Task { await self.teardown(id) } }
         switch requestBodyRelay {
         case .none: Self.finishSingleRequestBody(from: client, to: tunnel, remainingBytes: 0, coordinator: coordinator)
         case .contentLength(let remainingBytes):
             Self.finishSingleRequestBody(from: client, to: tunnel, remainingBytes: remainingBytes, coordinator: coordinator)
         case .chunked(let bufferedBody): Self.finishChunkedRequestBody(from: client, to: tunnel, bufferedBody: bufferedBody, coordinator: coordinator)
         }
-        Self.pump(from: tunnel, to: client, coordinator: coordinator)
-    }
-
-    /// Pumps bytes from `source` to `dest`, applying backpressure by only issuing the next receive
-    /// after the prior send is processed. Forwards stream end as a half-close (`.finalMessage` is
-    /// what actually emits a TCP FIN; the default message context ignores `isComplete` for stream
-    /// protocols) and reports completion (clean or errored) to the coordinator.
-    private static func pump(from source: NWConnection, to dest: NWConnection, coordinator: BrowserProxyRelayCoordinator) {
-        source.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { content, _, isComplete, error in
-            if error != nil {
-                coordinator.abort()
-                return
-            }
-            if let content, !content.isEmpty {
-                dest.send(
-                    content: content, contentContext: isComplete ? .finalMessage : .defaultMessage, isComplete: isComplete,
-                    completion: .contentProcessed { sendError in
-                        if sendError != nil {
-                            coordinator.abort()
-                            return
-                        }
-                        if isComplete { coordinator.directionComplete() } else { pump(from: source, to: dest, coordinator: coordinator) }
-                    })
-            } else if isComplete {
-                dest.send(
-                    content: nil, contentContext: .finalMessage, isComplete: true,
-                    completion: .contentProcessed { sendError in if sendError != nil { coordinator.abort() } else { coordinator.directionComplete() }
-                    })
-            } else {
-                pump(from: source, to: dest, coordinator: coordinator)
-            }
-        }
+        SpacesConnectionRelay.pump(from: tunnel, to: client, coordinator: coordinator)
     }
 
     /// If the client stops before the declared body is complete, the tunnel is aborted rather than
     /// forwarding a truncated request.
     private static func finishSingleRequestBody(
-        from source: NWConnection, to dest: NWConnection, remainingBytes: Int, coordinator: BrowserProxyRelayCoordinator
+        from source: NWConnection, to dest: NWConnection, remainingBytes: Int, coordinator: SpacesRelayCoordinator
     ) {
         guard remainingBytes > 0 else {
             dest.send(
@@ -401,7 +369,7 @@ actor SpacesMobileBrowserProxy {
     /// Bytes after that terminator are a pipelined request on the browser connection and are
     /// intentionally not forwarded because they would still carry the proxy auth cookie.
     private static func finishChunkedRequestBody(
-        from source: NWConnection, to dest: NWConnection, bufferedBody: Data, coordinator: BrowserProxyRelayCoordinator
+        from source: NWConnection, to dest: NWConnection, bufferedBody: Data, coordinator: SpacesRelayCoordinator
     ) {
         var tracker = BrowserProxyChunkedBodyTracker()
         guard let progress = tracker.consume(bufferedBody) else {
@@ -418,7 +386,7 @@ actor SpacesMobileBrowserProxy {
     }
 
     private static func finishChunkedRequestBody(
-        from source: NWConnection, to dest: NWConnection, tracker: BrowserProxyChunkedBodyTracker, coordinator: BrowserProxyRelayCoordinator
+        from source: NWConnection, to dest: NWConnection, tracker: BrowserProxyChunkedBodyTracker, coordinator: SpacesRelayCoordinator
     ) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { content, _, isComplete, error in
             if error != nil {
@@ -485,33 +453,5 @@ private final class BrowserProxySession: @unchecked Sendable {
     func cancelAll() {
         client.cancel()
         tunnel?.cancel()
-    }
-}
-
-/// Coordinates the two splice directions: fires the teardown once both directions half-close, or
-/// immediately when either errors. Fires at most once.
-private final class BrowserProxyRelayCoordinator: @unchecked Sendable {
-    private let lock = NSLock()
-    private var remaining = 2
-    private var finished = false
-    private let onFinish: @Sendable () -> Void
-
-    init(onFinish: @escaping @Sendable () -> Void) { self.onFinish = onFinish }
-
-    func directionComplete() {
-        lock.lock()
-        remaining -= 1
-        let shouldFire = remaining <= 0 && !finished
-        if shouldFire { finished = true }
-        lock.unlock()
-        if shouldFire { onFinish() }
-    }
-
-    func abort() {
-        lock.lock()
-        let shouldFire = !finished
-        finished = true
-        lock.unlock()
-        if shouldFire { onFinish() }
     }
 }

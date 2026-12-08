@@ -27,9 +27,7 @@ struct ResourcesSessionLabel: Equatable, Sendable {
         for session in overview.sessions {
             guard let workspace = workspacesByID[session.workspaceID] else { continue }
             let agentRow = workspace.codingAgentRows.first { $0.sessionID == session.id }
-            let terminalName =
-                agentRow?.name ?? workspace.processRows.first { $0.sessionID == session.id }?.name
-                ?? workspace.terminalRows.first { $0.sessionID == session.id }?.title ?? session.title
+            let terminalName = SpacesDevicePortRow.terminalName(sessionID: session.id, workspace: workspace, overview: overview) ?? session.title
             labels[session.id] = ResourcesSessionLabel(
                 sessionID: session.id, workspaceID: workspace.id, projectName: workspace.projectName, workspaceName: workspace.displayName,
                 terminalName: terminalName, runsAgent: agentRow != nil || session.foregroundDetectedAgentKind != nil,

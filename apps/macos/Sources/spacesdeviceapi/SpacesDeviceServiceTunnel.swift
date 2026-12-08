@@ -34,11 +34,54 @@ enum SpacesDeviceServiceTunnelResolution: Sendable {
     case failure(message: String, errorCode: SpacesDeviceErrorCode)
 }
 
-/// Resolves an `openServiceTunnel` request against the daemon's own database: the workspace must exist
-/// and the named service must have an assigned port. This opens its own `SQLiteStore`, matching how the
-/// server's other database-backed paths access the store off the shared request context.
+/// What a tunnel request asks to reach: a workspace's named service (looked up in the daemon's
+/// database) or an arbitrary loopback port. Both ride the same hijack, cap, dial, and relay path.
+enum SpacesDeviceTunnelTarget: Sendable {
+    case service(SpacesDeviceServiceTunnelRequest)
+    case port(SpacesDevicePortTunnelRequest)
+
+    init?(command: SpacesDeviceAPICommand) {
+        switch command {
+        case .openServiceTunnel(let request): self = .service(request)
+        case .openPortTunnel(let request): self = .port(request)
+        default: return nil
+        }
+    }
+
+    /// Short description for traces.
+    var traceLabel: String {
+        switch self {
+        case .service(let request): "service=\(request.serviceName)"
+        case .port(let request): "port=\(request.port)"
+        }
+    }
+
+    /// Response message when the resolved loopback port refuses the dial.
+    var notAcceptingConnectionsMessage: String {
+        switch self {
+        case .service(let request): "Service '\(request.serviceName)' is not accepting connections."
+        case .port(let request): "Nothing is listening on port \(request.port)."
+        }
+    }
+}
+
+/// Resolves a tunnel target to a concrete loopback port. A service target is looked up in the daemon's
+/// own database (the workspace must exist and the named service must have an assigned port) through its
+/// own `SQLiteStore`, matching how the server's other database-backed paths access the store off the
+/// shared request context. A port target only needs to be a valid TCP port number.
 enum SpacesDeviceServiceTunnelResolver {
-    static func resolve(_ request: SpacesDeviceServiceTunnelRequest) throws -> SpacesDeviceServiceTunnelResolution {
+    static func resolve(_ target: SpacesDeviceTunnelTarget) throws -> SpacesDeviceServiceTunnelResolution {
+        switch target {
+        case .service(let request): return try resolve(request)
+        case .port(let request):
+            guard (1...65535).contains(request.port) else {
+                return .failure(message: "Port \(request.port) is not a valid TCP port (1-65535).", errorCode: .invalidArgument)
+            }
+            return .port(request.port)
+        }
+    }
+
+    private static func resolve(_ request: SpacesDeviceServiceTunnelRequest) throws -> SpacesDeviceServiceTunnelResolution {
         let store = try SQLiteStore(path: DatabaseLocator.defaultPath())
         let workspaceID = request.workspaceID
         guard try store.workspace(id: workspaceID) != nil else {
@@ -230,8 +273,7 @@ func spacesDeviceServiceTunnelClientSocketReadiness(revents: Int16) -> SpacesDev
     /// socket on `relayQueue`. All fd, source, and queue work is confined to `relayQueue`; the half-close
     /// and teardown flags are mutated only on the server queue.
     final class SpacesDeviceServiceTunnelRelay: @unchecked Sendable {
-        let workspaceID: String
-        let serviceName: String
+        let target: SpacesDeviceTunnelTarget
         let installationID: String
         let loopbackFD: Int32
         let relayQueue: DispatchQueue
@@ -251,11 +293,10 @@ func spacesDeviceServiceTunnelClientSocketReadiness(revents: Int16) -> SpacesDev
         var phoneReceiveClosed = false
 
         init(
-            workspaceID: String, serviceName: String, installationID: String, loopbackFD: Int32, relayQueue: DispatchQueue,
-            relaySource: DispatchSourceRead, connection: NWConnection
+            target: SpacesDeviceTunnelTarget, installationID: String, loopbackFD: Int32, relayQueue: DispatchQueue, relaySource: DispatchSourceRead,
+            connection: NWConnection
         ) {
-            self.workspaceID = workspaceID
-            self.serviceName = serviceName
+            self.target = target
             self.installationID = installationID
             self.loopbackFD = loopbackFD
             self.relayQueue = relayQueue
@@ -318,7 +359,7 @@ func spacesDeviceServiceTunnelClientSocketReadiness(revents: Int16) -> SpacesDev
     }
 
     extension SpacesDeviceAPIServer {
-        /// Handles an `openServiceTunnel` request. The cheap gates (command shape, installation ID,
+        /// Handles an `openServiceTunnel` or `openPortTunnel` request. The cheap gates (command shape, installation ID,
         /// the concurrent-tunnel cap) run on the request connection's server queue, but the database
         /// resolve and the loopback dial — up to 2 seconds for a configured-but-dead service — run on
         /// the tunnel's own relay queue so a slow dial never stalls other Device API requests. The
@@ -327,7 +368,7 @@ func spacesDeviceServiceTunnelClientSocketReadiness(revents: Int16) -> SpacesDev
         /// bytes already buffered after the request line are written to the service first so a client
         /// that (incorrectly) pipelines does not lose data.
         func handleTunnelRequest(_ request: SpacesDeviceAPIRequest, connection: NWConnection, residual: Data) {
-            guard case .openServiceTunnel(let tunnelRequest) = request.command else {
+            guard let target = SpacesDeviceTunnelTarget(command: request.command) else {
                 sendTunnelResponseAndCancel(
                     SpacesDeviceAPIResponse(ok: false, message: "Tunnel requests must use the tunnel path.", errorCode: .misroutedRequest),
                     to: connection)
@@ -349,17 +390,17 @@ func spacesDeviceServiceTunnelClientSocketReadiness(revents: Int16) -> SpacesDev
             let relayQueue = DispatchQueue(label: "spaces.device.api.tunnel.\(installationID).\(ObjectIdentifier(connection))")
             relayQueue.async { [weak self] in
                 guard let self else { return }
-                let outcome = Self.resolveAndDialTunnel(tunnelRequest)
+                let outcome = Self.resolveAndDialTunnel(target)
                 self.performOnQueue {
                     self.pendingTunnelDialCount -= 1
                     switch outcome {
                     case .reject(let response):
-                        self.trace("tunnel_open_rejected service=\(tunnelRequest.serviceName) code=\(response.errorCode?.rawValue ?? "-")")
+                        self.trace("tunnel_open_rejected \(target.traceLabel) code=\(response.errorCode?.rawValue ?? "-")")
                         self.sendTunnelResponseAndCancel(response, to: connection)
                     case .ready(let loopbackFD):
                         self.openTunnelRelay(
-                            tunnelRequest: tunnelRequest, installationID: installationID, loopbackFD: loopbackFD, relayQueue: relayQueue,
-                            connection: connection, residual: residual)
+                            target: target, installationID: installationID, loopbackFD: loopbackFD, relayQueue: relayQueue, connection: connection,
+                            residual: residual)
                     }
                 }
             }
@@ -370,11 +411,11 @@ func spacesDeviceServiceTunnelClientSocketReadiness(revents: Int16) -> SpacesDev
             case ready(loopbackFD: Int32)
         }
 
-        /// Resolves the service's loopback port and dials it. Runs on the tunnel's relay queue — never
+        /// Resolves the target's loopback port and dials it. Runs on the tunnel's relay queue — never
         /// the server queue — because the dial blocks for up to its connect timeout.
-        private static func resolveAndDialTunnel(_ tunnelRequest: SpacesDeviceServiceTunnelRequest) -> TunnelDialOutcome {
+        private static func resolveAndDialTunnel(_ target: SpacesDeviceTunnelTarget) -> TunnelDialOutcome {
             let resolution: SpacesDeviceServiceTunnelResolution
-            do { resolution = try SpacesDeviceServiceTunnelResolver.resolve(tunnelRequest) } catch {
+            do { resolution = try SpacesDeviceServiceTunnelResolver.resolve(target) } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
                 return .reject(SpacesDeviceAPIResponse(ok: false, message: message, errorCode: errorCode(for: error)))
             }
@@ -382,22 +423,19 @@ func spacesDeviceServiceTunnelClientSocketReadiness(revents: Int16) -> SpacesDev
             case .failure(let message, let errorCode): return .reject(SpacesDeviceAPIResponse(ok: false, message: message, errorCode: errorCode))
             case .port(let port):
                 do { return .ready(loopbackFD: try SpacesDeviceServiceTunnelDialer.dialLoopback(port: port)) } catch {
-                    return .reject(
-                        SpacesDeviceAPIResponse(
-                            ok: false, message: "Service '\(tunnelRequest.serviceName)' is not accepting connections.", errorCode: .serviceNotRunning)
-                    )
+                    return .reject(SpacesDeviceAPIResponse(ok: false, message: target.notAcceptingConnectionsMessage, errorCode: .serviceNotRunning))
                 }
             }
         }
 
         private func openTunnelRelay(
-            tunnelRequest: SpacesDeviceServiceTunnelRequest, installationID: String, loopbackFD: Int32, relayQueue: DispatchQueue,
-            connection: NWConnection, residual: Data
+            target: SpacesDeviceTunnelTarget, installationID: String, loopbackFD: Int32, relayQueue: DispatchQueue, connection: NWConnection,
+            residual: Data
         ) {
             let relaySource = DispatchSource.makeReadSource(fileDescriptor: loopbackFD, queue: relayQueue)
             let relay = SpacesDeviceServiceTunnelRelay(
-                workspaceID: tunnelRequest.workspaceID, serviceName: tunnelRequest.serviceName, installationID: installationID,
-                loopbackFD: loopbackFD, relayQueue: relayQueue, relaySource: relaySource, connection: connection)
+                target: target, installationID: installationID, loopbackFD: loopbackFD, relayQueue: relayQueue, relaySource: relaySource,
+                connection: connection)
             relaySource.setEventHandler { [weak self, weak relay] in
                 guard let self, let relay, !relay.isTornDown else { return }
                 self.forwardLoopbackData(relay)

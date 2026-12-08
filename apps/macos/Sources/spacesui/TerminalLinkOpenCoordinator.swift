@@ -30,8 +30,10 @@
     ///
     /// Routing of a raw clicked string (via `SpacesDeviceTerminalLinkClassifier.route(for:)`):
     /// - web URL: opened in the default browser through the artifact registry.
-    /// - loopback URL: on the local device it opens normally; on a remote device it can't be reached
-    ///   from here yet, so a notice banner explains that instead of a doomed connection.
+    /// - loopback URL: on the local device it opens normally; on a remote device the viewing Mac forwards its
+    ///   own `localhost:<port>` to the session host's port and opens the URL unchanged (rewritten to the
+    ///   local port only when the user picked another one after a clash). A port nothing listens on, or a
+    ///   local port already in use, is explained in the banner instead of opening a page that cannot load.
     /// - file link on the local device: resolved and opened directly with no daemon round trip and no
     ///   type/path restrictions, deliberately preserving macOS "open anything local" semantics.
     /// - file link on a remote device: resolved and fetched over the Device API into a temp cache, then
@@ -47,7 +49,8 @@
             var errorDescription: String? { message }
         }
 
-        static let loopbackRemoteNotice = "This address runs on the session's host machine and isn't reachable from this device yet."
+        /// The viewing device's name in the clash sentence.
+        static let thisDeviceName = "this Mac"
 
         private let sessionID: String
         private let deviceID: String
@@ -61,6 +64,12 @@
         /// (`AppKitController`) owns the same device-resolution + focus path the URL handler uses, so
         /// both entry points share one behavior and one other-device alert.
         private let openSpacesTerminalLink: @MainActor (SpacesTerminalDeepLink) -> Void
+        /// Forwards this session's device's loopback `remotePort` to this Mac (the same local port, or
+        /// `localPort` when the user picked one) and reports what came of it. Owned by the app so a
+        /// second click, from any pane, reuses the forward.
+        private let forwardRemotePort: @MainActor (_ remotePort: Int, _ localPort: Int?) async -> SpacesPortForwardOutcome
+        /// Opens the Ports pane, for the clash notice's "Show ports".
+        private let showPorts: @MainActor () -> Void
 
         /// Bumped on every click. An async fetch captures the value at its start and abandons its result
         /// if a newer click has since superseded it, so a stale resolve/download never opens a file or
@@ -91,6 +100,8 @@
             sessionID: String, deviceID: String, isLocalDevice: Bool, workingDirectoryProvider: @escaping @MainActor () -> String?,
             requestSender: @escaping RemoteGhosttyTerminalServiceRequestSender, registry: TerminalArtifactHandlerRegistry = .defaultRegistry(),
             banner: any TerminalPaneBannerPresenting, openSpacesTerminalLink: @escaping @MainActor (SpacesTerminalDeepLink) -> Void,
+            forwardRemotePort: @escaping @MainActor (_ remotePort: Int, _ localPort: Int?) async -> SpacesPortForwardOutcome,
+            showPorts: @escaping @MainActor () -> Void,
             untrustedLinkPresenter: any UntrustedTerminalLinkPresenting = UntrustedTerminalLinkAlertPresenter()
         ) {
             self.sessionID = sessionID
@@ -101,6 +112,8 @@
             self.registry = registry
             self.banner = banner
             self.openSpacesTerminalLink = openSpacesTerminalLink
+            self.forwardRemotePort = forwardRemotePort
+            self.showPorts = showPorts
             self.untrustedLinkPresenter = untrustedLinkPresenter
         }
 
@@ -129,7 +142,7 @@
             guard let route = SpacesDeviceTerminalLinkClassifier.route(for: rawLink) else { return }
             switch route {
             case .webURL(let url): _ = registry.open(url, as: .webURL)
-            case .loopbackURL(let url): if isLocalDevice { _ = registry.open(url, as: .webURL) } else { banner.showNotice(Self.loopbackRemoteNotice) }
+            case .loopbackURL(let url): if isLocalDevice { _ = registry.open(url, as: .webURL) } else { startRemoteLoopbackOpen(url, localPort: nil) }
             case .fileLink(let raw):
                 let candidates = [raw] + clickedLinks.dropFirst()
                 if isLocalDevice { openLocalFileLink(candidates) } else { startRemoteFileOpen(candidates) }
@@ -203,6 +216,46 @@
                 return
             }
             _ = registry.openLocalFile(at: url)
+        }
+
+        // MARK: - Remote loopback
+
+        private func startRemoteLoopbackOpen(_ url: URL, localPort: Int?) {
+            let generationAtStart = generation
+            let remotePort = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+            banner.showProgress(message: "Forwarding port \(remotePort)…", onCancel: { [weak self] in self?.cancelActiveOpen() })
+            let taskID = UUID()
+            let task = Task { @MainActor [weak self] in
+                defer { self?.inFlightOpenTasks[taskID] = nil }
+                guard let outcome = await self?.forwardRemotePort(remotePort, localPort) else { return }
+                self?.finishRemoteLoopbackOpen(url, outcome: outcome, generation: generationAtStart)
+            }
+            inFlightOpenTasks[taskID] = task
+            activeTask = task
+        }
+
+        private func finishRemoteLoopbackOpen(_ url: URL, outcome: SpacesPortForwardOutcome, generation generationAtStart: UInt64) {
+            guard generation == generationAtStart else { return }
+            switch outcome {
+            case .forwarded(let forward):
+                _ = registry.open(forward.rewritten(url), as: .webURL)
+                finishSuccess(generation: generationAtStart)
+            case .nothingListening(let deviceName, let remotePort):
+                activeTask = nil
+                banner.showNotice(SpacesPortForwardOutcome.nothingListeningMessage(deviceName: deviceName, remotePort: remotePort))
+            case .localPortInUse(let clash):
+                activeTask = nil
+                var actions: [TerminalPaneBannerAction] = []
+                if let suggested = clash.suggestedLocalPort {
+                    actions.append(
+                        TerminalPaneBannerAction(title: "Use \(suggested) instead") { [weak self] in
+                            self?.startRemoteLoopbackOpen(url, localPort: suggested)
+                        })
+                }
+                actions.append(TerminalPaneBannerAction(title: "Show ports") { [weak self] in self?.showPorts() })
+                banner.showNotice(clash.message(thisDevice: Self.thisDeviceName), actions: actions)
+            case .failed(let message): finishWithError(message, generation: generationAtStart)
+            }
         }
 
         // MARK: - Remote files

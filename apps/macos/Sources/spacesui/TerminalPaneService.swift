@@ -371,7 +371,11 @@ import workspacecore
                         launchWorkingDirectory: stateModel?.currentLaunchConfiguration?.workingDirectory,
                         requestWorkingDirectory: request.workingDirectory)
                 }, requestSender: requestSender, banner: pane.banner,
-                openSpacesTerminalLink: { [weak host] link in host?.handleTerminalDeepLink(link) })
+                openSpacesTerminalLink: { [weak host] link in host?.handleTerminalDeepLink(link) },
+                forwardRemotePort: { [weak host] remotePort, localPort in
+                    guard let host else { return .failed("Spaces is closing.") }
+                    return await host.ports.forward(deviceID: resolvedDeviceID, remotePort: remotePort, localPort: localPort)
+                }, showPorts: { [weak host] in host?.showPortsDetail() })
             linkOpenBox.coordinator = linkOpenCoordinator
             let content = TerminalPaneContentController(
                 descriptor: .terminalSession(deviceID: resolvedDeviceID, sessionID: sessionID), workspaceID: request.workspaceID,

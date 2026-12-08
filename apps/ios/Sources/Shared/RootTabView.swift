@@ -160,6 +160,9 @@ struct RootTabView: View {
                 Task { await model.resumeFromBackground() }
             case .background:
                 model.browserProxyStop()
+                // A forward's listener cannot serve while the app is suspended, so ports stay open only
+                // while the app is in the foreground.
+                model.portForwarding.manager.stopAll()
                 // Closes the gate an open terminal's foreground redial waits behind, so the redial cannot
                 // run ahead of the endpoint reset the `.active` branch above performs.
                 model.noteBackgroundedForEndpointRefresh()

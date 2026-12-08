@@ -67,6 +67,52 @@
             }
         }
 
+        /// A port tunnel needs no workspace or configured service: any listening loopback port relays.
+        func testPortTunnelRelaysBytesToAnyListeningLoopbackPort() throws {
+            try withTemporaryProfile { _ in
+                let echo = try TunnelEchoServer()
+                defer { echo.stop() }
+
+                let harness = try startServer()
+                defer { harness.stop() }
+                let client = try harness.openPortTunnel(port: echo.port)
+
+                for seed in [3, 120] {
+                    let chunk = Self.binaryChunk(byteCount: 4096, seed: seed)
+                    try client.send(chunk)
+                    XCTAssertEqual(try client.readExactly(chunk.count), chunk)
+                }
+                client.cancel()
+            }
+        }
+
+        func testPortTunnelToClosedPortReturnsNothingListening() throws {
+            try withTemporaryProfile { _ in
+                let closedPort = try reservedFreePort()
+
+                let harness = try startServer()
+                defer { harness.stop() }
+
+                let response = try harness.openPortTunnelExpectingResponse(port: closedPort)
+                XCTAssertFalse(response.ok)
+                XCTAssertEqual(response.errorCode, .serviceNotRunning)
+                XCTAssertEqual(response.message, "Nothing is listening on port \(closedPort).")
+            }
+        }
+
+        func testPortTunnelRejectsOutOfRangePorts() throws {
+            try withTemporaryProfile { _ in
+                let harness = try startServer()
+                defer { harness.stop() }
+
+                for port in [0, -1, 65536, 70000] {
+                    let response = try harness.openPortTunnelExpectingResponse(port: port)
+                    XCTAssertFalse(response.ok, "port \(port)")
+                    XCTAssertEqual(response.errorCode, .invalidArgument, "port \(port)")
+                }
+            }
+        }
+
         /// Service-side half-close: the service echoes the payload and then closes its write side. The
         /// daemon must deliver every echoed byte followed by a clean EOF to the client. (Network.framework
         /// TLS has no observable half-close, so the daemon ends the tunnel with a clean full close after
@@ -153,8 +199,8 @@
             }
             let connection = NWConnection(host: "127.0.0.1", port: 9, using: .tcp)
             let relay = SpacesDeviceServiceTunnelRelay(
-                workspaceID: "workspace-1", serviceName: "web", installationID: "install-1", loopbackFD: readFD, relayQueue: relayQueue,
-                relaySource: relaySource, connection: connection)
+                target: .service(SpacesDeviceServiceTunnelRequest(workspaceID: "workspace-1", serviceName: "web")), installationID: "install-1",
+                loopbackFD: readFD, relayQueue: relayQueue, relaySource: relaySource, connection: connection)
 
             let result = withExtendedLifetime(relay) {
                 relay.prepareForCancel()
@@ -322,13 +368,33 @@
         func stop() { server.stop() }
 
         private func requestLine(workspaceID: String, serviceName: String) throws -> Data {
+            try requestLine(command: .openServiceTunnel(SpacesDeviceServiceTunnelRequest(workspaceID: workspaceID, serviceName: serviceName)))
+        }
+
+        private func requestLine(command: SpacesDeviceAPICommand) throws -> Data {
             let clientApp = SpacesDeviceClientApp(
                 installationID: "service-tunnel-test", bundleID: SpacesDeviceFirstPartyPolicy.allowedBundleID, platform: "macos", deviceName: "Mac",
                 appVersion: "1.0")
-            let request = SpacesDeviceAPIRequest(
-                command: .openServiceTunnel(SpacesDeviceServiceTunnelRequest(workspaceID: workspaceID, serviceName: serviceName)),
-                authToken: authToken, clientApp: clientApp)
+            let request = SpacesDeviceAPIRequest(command: command, authToken: authToken, clientApp: clientApp)
             return try SpacesDeviceAPICodec.encodeRequest(request)
+        }
+
+        func openPortTunnel(port: Int) throws -> RawTunnelClient {
+            let client = try connect()
+            try client.sendLine(requestLine(command: .openPortTunnel(SpacesDevicePortTunnelRequest(port: port))))
+            let response = try SpacesDeviceAPICodec.decodeResponse(client.readLine())
+            guard response.ok else {
+                client.cancel()
+                throw RawTunnelClientError.rejected(response)
+            }
+            return client
+        }
+
+        func openPortTunnelExpectingResponse(port: Int) throws -> SpacesDeviceAPIResponse {
+            let client = try connect()
+            defer { client.cancel() }
+            try client.sendLine(requestLine(command: .openPortTunnel(SpacesDevicePortTunnelRequest(port: port))))
+            return try SpacesDeviceAPICodec.decodeResponse(client.readLine())
         }
 
         private func connect() throws -> RawTunnelClient {

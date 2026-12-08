@@ -369,7 +369,7 @@
         }
 
         func testProxyStartupIsSingleFlightAcrossConcurrentCalls() async throws {
-            let dialer = FakeTunnelDialer(behavior: .fail(BrowserTunnelError(code: nil, message: "unused")))
+            let dialer = FakeTunnelDialer(behavior: .fail(SpacesTunnelError(code: nil, message: "unused")))
             let proxyPort = try freeLocalTCPPort()
             let proxy = SpacesMobileBrowserProxy(port: proxyPort, installationID: "install-1", dialer: dialer)
 
@@ -383,7 +383,7 @@
         }
 
         func testProxyUnknownHostReturns502NamingHost() async throws {
-            let dialer = FakeTunnelDialer(behavior: .fail(BrowserTunnelError(code: nil, message: "unused")))
+            let dialer = FakeTunnelDialer(behavior: .fail(SpacesTunnelError(code: nil, message: "unused")))
             let proxyPort = try freeLocalTCPPort()
             let proxy = SpacesMobileBrowserProxy(port: proxyPort, installationID: "install-1", dialer: dialer)
             await proxy.start()
@@ -397,7 +397,7 @@
         }
 
         func testProxyServiceNotRunningReturns503NamingService() async throws {
-            let dialer = FakeTunnelDialer(behavior: .fail(BrowserTunnelError(code: .serviceNotRunning, message: "The service is not running.")))
+            let dialer = FakeTunnelDialer(behavior: .fail(SpacesTunnelError(code: .serviceNotRunning, message: "The service is not running.")))
             var table = BrowserProxyRoutingTable()
             _ = table.merge(
                 deviceID: "device-1", deviceName: "Studio", host: "127.0.0.1", port: 47_847, certificateFingerprint: "fp-1",
@@ -420,7 +420,7 @@
         }
 
         func testProxyRejectsMatchedHostWithoutAuthCookieBeforeDialing() async throws {
-            let dialer = FakeTunnelDialer(behavior: .fail(BrowserTunnelError(code: nil, message: "must not dial")))
+            let dialer = FakeTunnelDialer(behavior: .fail(SpacesTunnelError(code: nil, message: "must not dial")))
             var table = BrowserProxyRoutingTable()
             _ = table.merge(
                 deviceID: "device-1", deviceName: "Studio", host: "127.0.0.1", port: 47_847, certificateFingerprint: "fp-1",
@@ -461,12 +461,10 @@
             guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw XCTSkip("invalid port") }
             let connection = NWConnection(host: .ipv4(.loopback), port: nwPort, using: .tcp)
             let queue = DispatchQueue(label: "browser.proxy.test.client")
-            try await BrowserProxyConnectionIO.withTimeout(.seconds(10)) {
-                try await BrowserProxyConnectionIO.waitUntilReady(connection, queue: queue)
-            }
+            try await SpacesNWConnectionIO.withTimeout(.seconds(10)) { try await SpacesNWConnectionIO.waitUntilReady(connection, queue: queue) }
             let cookieLine = cookieHeader.map { "Cookie: \($0)\r\n" } ?? ""
             let request = "GET \(path) HTTP/1.1\r\nHost: \(host)\r\n\(cookieLine)Connection: \(connectionHeader)\r\n\r\n"
-            try await BrowserProxyConnectionIO.send(Data(request.utf8), on: connection)
+            try await SpacesNWConnectionIO.send(Data(request.utf8), on: connection)
 
             let data = try await readResponse(from: connection)
             connection.cancel()
@@ -477,10 +475,8 @@
             guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw XCTSkip("invalid port") }
             let connection = NWConnection(host: .ipv4(.loopback), port: nwPort, using: .tcp)
             let queue = DispatchQueue(label: "browser.proxy.test.raw.client")
-            try await BrowserProxyConnectionIO.withTimeout(.seconds(10)) {
-                try await BrowserProxyConnectionIO.waitUntilReady(connection, queue: queue)
-            }
-            try await BrowserProxyConnectionIO.send(Data(request.utf8), on: connection)
+            try await SpacesNWConnectionIO.withTimeout(.seconds(10)) { try await SpacesNWConnectionIO.waitUntilReady(connection, queue: queue) }
+            try await SpacesNWConnectionIO.send(Data(request.utf8), on: connection)
 
             let data = try await readResponse(from: connection)
             connection.cancel()
@@ -488,10 +484,10 @@
         }
 
         private func readResponse(from connection: NWConnection) async throws -> Data {
-            let data = try await BrowserProxyConnectionIO.withTimeout(.seconds(10)) { () -> Data in
+            let data = try await SpacesNWConnectionIO.withTimeout(.seconds(10)) { () -> Data in
                 var buffer = Data()
                 while true {
-                    let chunk = try await BrowserProxyConnectionIO.receiveChunk(from: connection)
+                    let chunk = try await SpacesNWConnectionIO.receiveChunk(from: connection)
                     buffer.append(chunk.data)
                     if chunk.isComplete { break }
                 }
@@ -511,7 +507,7 @@
     private final class FakeTunnelDialer: BrowserTunnelDialing, @unchecked Sendable {
         enum Behavior {
             case connect(port: UInt16)
-            case fail(BrowserTunnelError)
+            case fail(SpacesTunnelError)
         }
 
         private let behavior: Behavior
@@ -526,24 +522,24 @@
             return requested
         }
 
-        func openTunnel(to target: BrowserProxyRouteTarget) async throws -> OpenedTunnel {
+        func openTunnel(to target: BrowserProxyRouteTarget) async throws -> SpacesOpenedTunnel {
             lock.lock()
             requested.append(target)
             lock.unlock()
             switch behavior {
             case .fail(let error): throw error
             case .connect(let port):
-                guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw BrowserTunnelError(code: .invalidArgument, message: "bad port") }
+                guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw SpacesTunnelError(code: .invalidArgument, message: "bad port") }
                 let connection = NWConnection(host: .ipv4(.loopback), port: nwPort, using: .tcp)
                 do {
-                    try await BrowserProxyConnectionIO.withTimeout(.seconds(3)) {
-                        try await BrowserProxyConnectionIO.waitUntilReady(connection, queue: DispatchQueue(label: "fake.tunnel"))
+                    try await SpacesNWConnectionIO.withTimeout(.seconds(3)) {
+                        try await SpacesNWConnectionIO.waitUntilReady(connection, queue: DispatchQueue(label: "fake.tunnel"))
                     }
                 } catch {
                     connection.cancel()
-                    throw BrowserTunnelError(code: nil, message: "fake dialer could not reach test service on \(port): \(error)")
+                    throw SpacesTunnelError(code: nil, message: "fake dialer could not reach test service on \(port): \(error)")
                 }
-                return OpenedTunnel(connection: connection, residual: Data())
+                return SpacesOpenedTunnel(connection: connection, residual: Data())
             }
         }
     }
@@ -574,7 +570,7 @@
         func start() async throws -> UInt16 {
             listener.newConnectionHandler = { [weak self] connection in self?.handle(connection) }
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let resume = BrowserProxyOneShot(continuation)
+                let resume = SpacesOneShotContinuation(continuation)
                 listener.stateUpdateHandler = { state in
                     switch state {
                     case .ready: resume.resume(returning: ())
@@ -584,7 +580,7 @@
                 }
                 listener.start(queue: queue)
             }
-            guard let port = listener.port?.rawValue else { throw BrowserTunnelError(code: nil, message: "service has no port") }
+            guard let port = listener.port?.rawValue else { throw SpacesTunnelError(code: nil, message: "service has no port") }
             return port
         }
 

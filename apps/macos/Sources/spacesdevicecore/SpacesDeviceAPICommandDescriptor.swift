@@ -32,6 +32,9 @@ public enum SpacesDeviceAPICommandLane: Sendable, Equatable {
     case terminalControl
     case terminalTranscript
     case workspaceGit
+    /// `listListeningPorts` walks every process's open descriptors, so its cost grows with the machine's
+    /// process count; it gets its own serial queue so it never stalls the shared state queue.
+    case listeningPorts
     case mainQueue
 }
 
@@ -282,6 +285,7 @@ extension SpacesDeviceAPICommand {
             return Self.descriptor(wireKey: "workspaceRefList", lane: .workspaceGit, timeoutSeconds: Self.largePayloadRequestTimeoutSeconds)
         case .openServiceTunnel:
             return Self.descriptor(wireKey: "openServiceTunnel", lane: .mainQueue, timeoutSeconds: Self.defaultRequestTimeoutSeconds)
+        case .openPortTunnel: return Self.descriptor(wireKey: "openPortTunnel", lane: .mainQueue, timeoutSeconds: Self.defaultRequestTimeoutSeconds)
         case .createAutomation:
             return Self.descriptor(wireKey: "createAutomation", lane: .mainQueue, timeoutSeconds: Self.longRunningMutationTimeoutSeconds)
         case .updateAutomation:
@@ -325,6 +329,8 @@ extension SpacesDeviceAPICommand {
             return Self.descriptor(wireKey: "deleteSavedPrompt", lane: .mainQueue, timeoutSeconds: Self.defaultRequestTimeoutSeconds)
         case .recordSavedPromptUse:
             return Self.descriptor(wireKey: "recordSavedPromptUse", lane: .mainQueue, timeoutSeconds: Self.defaultRequestTimeoutSeconds)
+        case .listListeningPorts:
+            return Self.descriptor(wireKey: "listListeningPorts", lane: .listeningPorts, timeoutSeconds: Self.defaultRequestTimeoutSeconds)
         case .searchAgentSessions:
             return Self.descriptor(wireKey: "searchAgentSessions", lane: .mainQueue, timeoutSeconds: Self.defaultRequestTimeoutSeconds)
         case .resumeAgentSession:
