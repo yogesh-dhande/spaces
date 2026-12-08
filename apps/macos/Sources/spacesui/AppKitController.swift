@@ -65,6 +65,7 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
         case alerts
         case automations
         case resources
+        case usage
         case prompts
         case sessions
         case workspace(String)
@@ -150,6 +151,7 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
     var showingResources: Bool { detailPane.isResources }
     var showingPrompts: Bool { detailPane.isPrompts }
     var showingSessions: Bool { detailPane.isSessions }
+    var showingUsage: Bool { detailPane.isUsage }
     /// The `BlockRemedy` the visible compatibility block was last rendered with, so
     /// `reconcileCompatibilityBlock` can tell "still showing the current guidance" apart from "the
     /// device's wire status moved on and this block is now stale" without re-deriving what was already on
@@ -211,6 +213,7 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
     lazy var resources = ResourcesController(host: self)
     lazy var prompts = SavedPromptsController(host: self)
     lazy var sessions = SessionsController(host: self)
+    lazy var usage = UsageController(host: self)
     /// Whether the main window is visible to the user, from its occlusion state. Starts true because the
     /// window is presented at launch and no occlusion change is reported until it first differs.
     var mainWindowIsOnScreen = true
@@ -2947,6 +2950,9 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
         let resourcesRow = sidebar.makeResourcesSidebarRow()
         resourcesRow.translatesAutoresizingMaskIntoConstraints = false
 
+        let usageRow = sidebar.makeUsageSidebarRow()
+        usageRow.translatesAutoresizingMaskIntoConstraints = false
+
         let promptsRow = sidebar.makePromptsSidebarRow()
         promptsRow.translatesAutoresizingMaskIntoConstraints = false
 
@@ -2969,6 +2975,7 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
         container.addSubview(alertsRow)
         container.addSubview(automationsRow)
         container.addSubview(resourcesRow)
+        container.addSubview(usageRow)
         container.addSubview(promptsRow)
         container.addSubview(sessionsRow)
         container.addSubview(sectionHeader)
@@ -2992,9 +2999,13 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
             resourcesRow.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
             resourcesRow.topAnchor.constraint(equalTo: automationsRow.bottomAnchor, constant: 2),
 
+            usageRow.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            usageRow.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+            usageRow.topAnchor.constraint(equalTo: resourcesRow.bottomAnchor, constant: 2),
+
             promptsRow.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             promptsRow.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            promptsRow.topAnchor.constraint(equalTo: resourcesRow.bottomAnchor, constant: 2),
+            promptsRow.topAnchor.constraint(equalTo: usageRow.bottomAnchor, constant: 2),
 
             sessionsRow.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             sessionsRow.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
@@ -3048,6 +3059,8 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
     func showAutomationsDetail() { automations.showAutomationsDetail() }
     @objc func resourcesRowClicked() { prompts.confirmLeaving { [self] in resources.showResourcesDetail() } }
     func showResourcesDetail() { resources.showResourcesDetail() }
+    @objc func usageRowClicked() { prompts.confirmLeaving { [self] in usage.showUsageDetail() } }
+    func showUsageDetail() { usage.showUsageDetail() }
     @objc func promptsRowClicked() { prompts.showPromptsDetail() }
     func showPromptsDetail() { prompts.showPromptsDetail() }
     @objc func sessionsRowClicked() { prompts.confirmLeaving { [self] in sessions.showSessionsDetail() } }
@@ -3276,6 +3289,7 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
         // highlight, so refresh all of them whenever the detail pane changes.
         sidebar.updateAutomationsRowAppearance()
         sidebar.updateResourcesRowAppearance()
+        sidebar.updateUsageRowAppearance()
         sidebar.updatePromptsRowAppearance()
         sidebar.updateSessionsRowAppearance()
     }
@@ -3780,6 +3794,7 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
         if showingAlerts { alerts.showAlertsDetail() }
         if showingAutomations { showAutomationsDetail() }
         if showingResources { showResourcesDetail() }
+        if showingUsage { showUsageDetail() }
         if showingPrompts { showPromptsDetail() }
         if showingSessions { showSessionsDetail() }
     }
@@ -3853,6 +3868,10 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
         }
         if showingResources {
             showResourcesDetail()
+            return
+        }
+        if showingUsage {
+            showUsageDetail()
             return
         }
         if showingPrompts {
@@ -4000,6 +4019,8 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
         if !pane.isAlerts { alerts.invalidateRenderedAlertsDetail() }
         // Resource measurement exists only while its pane is on screen, so any other pane ends it.
         if !pane.isResources { resources.stop() }
+        // Usage readings outlive the pane for the sidebar row; only its views and faster refresh go.
+        if !pane.isUsage { usage.paneDidHide() }
         // The prompts pane keeps an unsaved draft in memory; only its views go.
         if !pane.isPrompts { prompts.paneDidHide() }
         // Sessions results and polling exist only while its pane is on screen.
@@ -6640,22 +6661,24 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
     /// flags to know where the selection currently sits, so it then has neither a pane nor a selected
     /// row to move from and stops responding.
     nonisolated static func sidebarClearedSelectionPresentsPlaceholder(
-        showingAlerts: Bool, showingAutomations: Bool, showingResources: Bool = false, showingPrompts: Bool = false, showingSessions: Bool = false
-    ) -> Bool { !showingAlerts && !showingAutomations && !showingResources && !showingPrompts && !showingSessions }
+        showingAlerts: Bool, showingAutomations: Bool, showingResources: Bool = false, showingUsage: Bool = false, showingPrompts: Bool = false,
+        showingSessions: Bool = false
+    ) -> Bool { !showingAlerts && !showingAutomations && !showingResources && !showingUsage && !showingPrompts && !showingSessions }
 
     nonisolated static func sidebarArrowSelectionTarget(
         visibleWorkspaceIDsByProject: [(projectID: String, workspaceIDs: [String])], hiddenWorkspaceIDs: [String], selectedProjectID: String?,
-        selectedWorkspaceID: String?, showingAlerts: Bool, showingAutomations: Bool, showingResources: Bool = false, showingPrompts: Bool = false,
-        showingSessions: Bool = false, direction: Int
+        selectedWorkspaceID: String?, showingAlerts: Bool, showingAutomations: Bool, showingResources: Bool = false, showingUsage: Bool = false,
+        showingPrompts: Bool = false, showingSessions: Bool = false, direction: Int
     ) -> SidebarArrowSelectionTarget? {
         guard direction == -1 || direction == 1 else { return nil }
         let visibleWorkspaceIDs = visibleWorkspaceIDsByProject.flatMap(\.workspaceIDs) + hiddenWorkspaceIDs
-        // Top-level row order is Alerts ↔ Automations ↔ Resources ↔ Prompts ↔ Sessions ↔ first workspace; the
-        // Automations, Resources, Prompts, and Sessions rows are always present.
+        // Top-level row order is Alerts ↔ Automations ↔ Resources ↔ Usage ↔ Prompts ↔ Sessions ↔ first workspace; the
+        // Automations, Resources, Usage, Prompts, and Sessions rows are always present.
         if showingAlerts { return direction > 0 ? .automations : nil }
         if showingAutomations { return direction > 0 ? .resources : .alerts }
-        if showingResources { return direction > 0 ? .prompts : .automations }
-        if showingPrompts { return direction > 0 ? .sessions : .resources }
+        if showingResources { return direction > 0 ? .usage : .automations }
+        if showingUsage { return direction > 0 ? .prompts : .resources }
+        if showingPrompts { return direction > 0 ? .sessions : .usage }
         if showingSessions {
             guard direction > 0 else { return .prompts }
             guard let firstWorkspaceID = visibleWorkspaceIDs.first else { return nil }
@@ -6935,6 +6958,7 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
         case .alerts: alerts.showAlertsDetail()
         case .automations: showAutomationsDetail()
         case .resources: showResourcesDetail()
+        case .usage: showUsageDetail()
         case .prompts: showPromptsDetail()
         case .sessions: showSessionsDetail()
         case .workspace(let workspaceID, _):
@@ -6997,6 +7021,7 @@ public final class AppKitController: NSObject, NSApplicationDelegate, NSSplitVie
         guard isOnScreen != mainWindowIsOnScreen else { return }
         mainWindowIsOnScreen = isOnScreen
         resources.mainWindowOnScreenChanged()
+        usage.mainWindowOnScreenChanged()
     }
 
     /// Covers the reveal paths (reopen, showing the window from a menu or hotkey), which all change the

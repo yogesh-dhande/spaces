@@ -44,6 +44,8 @@ final class FakeCodexAppServer: @unchecked Sendable {
     var behavior: Behavior
     /// Hooks reported beside the ones read from `hooks.json`, standing in for other configuration layers.
     var extraListedHooks: [AgentHookCodexListedHook] = []
+    /// What `account/rateLimits/read` answers; nil answers as a Codex with no signed-in account does.
+    var rateLimitsResult: [String: Any]?
 
     private let lock = NSLock()
     private var recordedMethods: [String] = []
@@ -297,6 +299,12 @@ final class FakeCodexAppServer: @unchecked Sendable {
                     servers["spaces"] = entry
                 }
                 reply(["id": id, "result": ["config": ["mcp_servers": servers]]])
+            case "account/rateLimits/read":
+                if let result = server.rateLimitsResult {
+                    reply(["id": id, "result": result])
+                } else {
+                    reply(["id": id, "error": ["code": -32600, "message": "codex account authentication required to read rate limits"]])
+                }
             case "hooks/list": reply(["id": id, "result": ["data": [["cwd": "/", "hooks": server.listedHooks(codexHome: codexHome)]]]])
             case "config/batchWrite":
                 if !server.dropsTrustWrites {

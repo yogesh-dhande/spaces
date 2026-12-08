@@ -71,28 +71,44 @@ import Testing
         #expect(target == .automations)
     }
 
-    @Test func downArrowFromResourcesSelectsPrompts() {
+    @Test func downArrowFromResourcesSelectsUsage() {
         let target = AppKitController.sidebarArrowSelectionTarget(
             visibleWorkspaceIDsByProject: [("project-a", ["workspace-a", "workspace-b"]), ("project-b", ["workspace-c"])], hiddenWorkspaceIDs: [],
             selectedProjectID: nil, selectedWorkspaceID: nil, showingAlerts: false, showingAutomations: false, showingResources: true, direction: 1)
 
-        #expect(target == .prompts)
+        #expect(target == .usage)
     }
 
-    @Test func downArrowFromResourcesSelectsPromptsWhenNoWorkspaces() {
+    @Test func downArrowFromResourcesSelectsUsageWhenNoWorkspaces() {
         let target = AppKitController.sidebarArrowSelectionTarget(
             visibleWorkspaceIDsByProject: [], hiddenWorkspaceIDs: [], selectedProjectID: nil, selectedWorkspaceID: nil, showingAlerts: false,
             showingAutomations: false, showingResources: true, direction: 1)
 
+        #expect(target == .usage)
+    }
+
+    @Test func upArrowFromUsageSelectsResources() {
+        let target = AppKitController.sidebarArrowSelectionTarget(
+            visibleWorkspaceIDsByProject: [("project-a", ["workspace-a"])], hiddenWorkspaceIDs: [], selectedProjectID: nil, selectedWorkspaceID: nil,
+            showingAlerts: false, showingAutomations: false, showingUsage: true, direction: -1)
+
+        #expect(target == .resources)
+    }
+
+    @Test func downArrowFromUsageSelectsPrompts() {
+        let target = AppKitController.sidebarArrowSelectionTarget(
+            visibleWorkspaceIDsByProject: [("project-a", ["workspace-a"])], hiddenWorkspaceIDs: [], selectedProjectID: nil, selectedWorkspaceID: nil,
+            showingAlerts: false, showingAutomations: false, showingUsage: true, direction: 1)
+
         #expect(target == .prompts)
     }
 
-    @Test func upArrowFromPromptsSelectsResources() {
+    @Test func upArrowFromPromptsSelectsUsage() {
         let target = AppKitController.sidebarArrowSelectionTarget(
             visibleWorkspaceIDsByProject: [("project-a", ["workspace-a"])], hiddenWorkspaceIDs: [], selectedProjectID: nil, selectedWorkspaceID: nil,
             showingAlerts: false, showingAutomations: false, showingPrompts: true, direction: -1)
 
-        #expect(target == .resources)
+        #expect(target == .usage)
     }
 
     @Test func downArrowFromPromptsSelectsSessions() {

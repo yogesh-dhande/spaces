@@ -132,6 +132,11 @@ final class AgentHookCodexAppServer {
             params: ["edits": [["keyPath": AgentHookCodexMCPEntry.keyPath, "value": value, "mergeStrategy": "upsert"]], "reloadUserConfig": true])
     }
 
+    /// The account's rate limits as `account/rateLimits/read` reports them. Codex itself asks its backend
+    /// with the credentials it holds; Spaces never touches them. Codex rejects the request when no
+    /// ChatGPT account is signed in.
+    func readRateLimits() throws -> [String: Any] { try request("account/rateLimits/read", params: [:]) }
+
     // MARK: - JSON-RPC
 
     private func request(_ method: String, params: [String: Any]) throws -> [String: Any] {

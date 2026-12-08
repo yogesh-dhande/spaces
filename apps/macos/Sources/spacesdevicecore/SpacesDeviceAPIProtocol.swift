@@ -2759,6 +2759,8 @@ public enum SpacesDeviceAPICommand: Sendable, Equatable {
     case subscribeDeviceResources
     /// Reports availability + Spaces hook-install status for supported coding agents on the daemon host.
     case agentHooksStatus
+    /// Reads the weekly subscription limit each supported coding agent reports on the daemon host. No payload.
+    case readAgentUsage
     /// Idempotently installs Spaces lifecycle hooks for the requested coding agents on the daemon host.
     case installAgentHooks(SpacesDeviceInstallAgentHooksRequest)
     /// Records the agent's own trust in the Spaces hooks installed on the daemon host, through the agent
@@ -2924,6 +2926,7 @@ public enum SpacesDeviceAPICommand: Sendable, Equatable {
         case .subscribeDeviceOverview: "subscribeDeviceOverview"
         case .subscribeDeviceResources: "subscribeDeviceResources"
         case .agentHooksStatus: "agentHooksStatus"
+        case .readAgentUsage: "readAgentUsage"
         case .installAgentHooks: "installAgentHooks"
         case .trustAgentHooks: "trustAgentHooks"
         case .stopCodexSharedServer: "stopCodexSharedServer"
@@ -3086,10 +3089,10 @@ public enum SpacesDeviceAPICommand: Sendable, Equatable {
     var isSafeToReplayAfterConnectionFailure: Bool {
         switch self {
         case .ping, .daemonStatus, .overview, .previewProject, .previewGitProject, .listDirectories, .workspaceCreateOptions, .state,
-            .resolveTerminalLink, .readTerminalLinkChunk, .tailTerminalOutput, .terminalTranscript, .agentHooksStatus, .listAgentSessions,
-            .readAgentBrief, .listAutomations, .listAutomationRuns, .workspaceFileRead, .workspaceRevisionFileRead, .workspaceFileList,
-            .workspaceRefList, .workspaceDiffManifestChunk, .workspaceDiffManifestRelease, .workspaceDiffFileChunk, .workspaceReviewCommentList,
-            .listSavedPrompts, .searchAgentSessions:
+            .resolveTerminalLink, .readTerminalLinkChunk, .tailTerminalOutput, .terminalTranscript, .agentHooksStatus, .readAgentUsage,
+            .listAgentSessions, .readAgentBrief, .listAutomations, .listAutomationRuns, .workspaceFileRead, .workspaceRevisionFileRead,
+            .workspaceFileList, .workspaceRefList, .workspaceDiffManifestChunk, .workspaceDiffManifestRelease, .workspaceDiffFileChunk,
+            .workspaceReviewCommentList, .listSavedPrompts, .searchAgentSessions:
             true
         default: false
         }
@@ -3155,6 +3158,7 @@ extension SpacesDeviceAPICommand: Codable {
         case subscribeDeviceOverview
         case subscribeDeviceResources
         case agentHooksStatus
+        case readAgentUsage
         case installAgentHooks
         case trustAgentHooks
         case stopCodexSharedServer
@@ -3290,6 +3294,9 @@ extension SpacesDeviceAPICommand: Codable {
         case .agentHooksStatus:
             _ = try container.decode(SpacesDeviceAPIEmptyPayload.self, forKey: key)
             self = .agentHooksStatus
+        case .readAgentUsage:
+            _ = try container.decode(SpacesDeviceAPIEmptyPayload.self, forKey: key)
+            self = .readAgentUsage
         case .installAgentHooks: self = .installAgentHooks(try container.decode(SpacesDeviceInstallAgentHooksRequest.self, forKey: key))
         case .trustAgentHooks: self = .trustAgentHooks(try container.decode(SpacesDeviceTrustAgentHooksRequest.self, forKey: key))
         case .stopCodexSharedServer:
@@ -3416,6 +3423,7 @@ extension SpacesDeviceAPICommand: Codable {
         case .subscribeDeviceOverview: try container.encode(SpacesDeviceAPIEmptyPayload(), forKey: .subscribeDeviceOverview)
         case .subscribeDeviceResources: try container.encode(SpacesDeviceAPIEmptyPayload(), forKey: .subscribeDeviceResources)
         case .agentHooksStatus: try container.encode(SpacesDeviceAPIEmptyPayload(), forKey: .agentHooksStatus)
+        case .readAgentUsage: try container.encode(SpacesDeviceAPIEmptyPayload(), forKey: .readAgentUsage)
         case .installAgentHooks(let payload): try container.encode(payload, forKey: .installAgentHooks)
         case .trustAgentHooks(let payload): try container.encode(payload, forKey: .trustAgentHooks)
         case .stopCodexSharedServer: try container.encode(SpacesDeviceAPIEmptyPayload(), forKey: .stopCodexSharedServer)
@@ -3549,6 +3557,7 @@ public enum SpacesDeviceAPIResult: Sendable, Equatable {
     case terminalTranscript(SpacesDeviceTerminalTranscriptResult)
     case agentHooksStatus(SpacesAgentHooksStatusPayload)
     case agentHooksInstall(AgentHookInstallOutcome)
+    case agentUsage(SpacesDeviceAgentUsageResult)
     case agentSessions(SpacesDeviceAgentSessionsResult)
     case agentBrief(SpacesDeviceAgentBriefResult)
     case automations(SpacesDeviceAutomationsResult)
@@ -3584,6 +3593,7 @@ extension SpacesDeviceAPIResult: Codable {
         case terminalTranscript
         case agentHooksStatus
         case agentHooksInstall
+        case agentUsage
         case agentSessions
         case agentBrief
         case automations
@@ -3624,6 +3634,7 @@ extension SpacesDeviceAPIResult: Codable {
         case .terminalTranscript: self = .terminalTranscript(try container.decode(SpacesDeviceTerminalTranscriptResult.self, forKey: key))
         case .agentHooksStatus: self = .agentHooksStatus(try container.decode(SpacesAgentHooksStatusPayload.self, forKey: key))
         case .agentHooksInstall: self = .agentHooksInstall(try container.decode(AgentHookInstallOutcome.self, forKey: key))
+        case .agentUsage: self = .agentUsage(try container.decode(SpacesDeviceAgentUsageResult.self, forKey: key))
         case .agentSessions: self = .agentSessions(try container.decode(SpacesDeviceAgentSessionsResult.self, forKey: key))
         case .agentBrief: self = .agentBrief(try container.decode(SpacesDeviceAgentBriefResult.self, forKey: key))
         case .automations: self = .automations(try container.decode(SpacesDeviceAutomationsResult.self, forKey: key))
@@ -3665,6 +3676,7 @@ extension SpacesDeviceAPIResult: Codable {
         case .terminalTranscript(let payload): try container.encode(payload, forKey: .terminalTranscript)
         case .agentHooksStatus(let payload): try container.encode(payload, forKey: .agentHooksStatus)
         case .agentHooksInstall(let payload): try container.encode(payload, forKey: .agentHooksInstall)
+        case .agentUsage(let payload): try container.encode(payload, forKey: .agentUsage)
         case .agentSessions(let payload): try container.encode(payload, forKey: .agentSessions)
         case .agentBrief(let payload): try container.encode(payload, forKey: .agentBrief)
         case .automations(let payload): try container.encode(payload, forKey: .automations)
@@ -3760,6 +3772,7 @@ public struct SpacesDeviceAPIResponse: Codable, Sendable, Equatable {
 
     public var agentHooksStatus: SpacesAgentHooksStatusPayload? { if case .agentHooksStatus(let payload) = result { payload } else { nil } }
 
+    public var agentUsage: SpacesDeviceAgentUsageResult? { if case .agentUsage(let payload) = result { payload } else { nil } }
     public var agentHooksInstall: AgentHookInstallOutcome? { if case .agentHooksInstall(let payload) = result { payload } else { nil } }
 
     public var agentSessions: [SpacesDeviceAgentSessionRow]? { if case .agentSessions(let payload) = result { payload.rows } else { nil } }

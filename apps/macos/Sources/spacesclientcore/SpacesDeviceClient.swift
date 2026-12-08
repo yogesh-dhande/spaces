@@ -1107,6 +1107,15 @@ public enum SpacesDeviceClient {
         return search
     }
 
+    /// The weekly subscription limit each supported coding agent reports on the device.
+    public static func readAgentUsage(context: DeviceRequestContext) throws -> SpacesDeviceAgentUsageResult {
+        let response = try request(.init(command: .readAgentUsage), context: context)
+        guard let usage = response.agentUsage else {
+            throw SpacesDeviceClientError.requestRejected(message: response.message, code: response.errorCode)
+        }
+        return usage
+    }
+
     /// Focuses the terminal already running a found conversation, else resumes it in the workspace the hit
     /// named. The mutation result's `sessionID` is the terminal to open and `launchedTerminalSession` is
     /// set when this call launched it. A conversation whose folder is gone and which its agent resumes

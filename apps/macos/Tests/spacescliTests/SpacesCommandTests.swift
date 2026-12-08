@@ -348,7 +348,7 @@ final class SpacesCommandTests: XCTestCase {
             subcommands,
             [
                 "AgentSignalCommand", "AgentListCommand", "AgentStatusCommand", "AgentBriefCommand", "AgentSpawnCommand", "AgentKillCommand",
-                "AgentSubscribeCommand", "AgentUnsubscribeCommand",
+                "AgentSubscribeCommand", "AgentUnsubscribeCommand", "AgentStatuslineCommand",
             ])
         XCTAssertThrowsError(try AgentCommand.parseAsRoot(["hooks", "status"]))
     }

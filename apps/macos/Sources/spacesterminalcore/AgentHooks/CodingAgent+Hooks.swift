@@ -135,9 +135,10 @@ extension CodingAgent {
     ) throws {
         switch self {
         case .claudeCode:
+            let settingsURL = configDirectoryURL(home: home).appendingPathComponent("settings.json")
             try AgentHookJSONWriter.install(
-                fileURL: configDirectoryURL(home: home).appendingPathComponent("settings.json"), bindings: jsonEventBindings,
-                spacesExecutablePath: spacesExecutablePath, fileManager: fileManager)
+                fileURL: settingsURL, bindings: jsonEventBindings, spacesExecutablePath: spacesExecutablePath, fileManager: fileManager,
+                editRoot: { try AgentHookClaudeStatusline.apply(to: &$0, path: settingsURL.path, spacesExecutablePath: spacesExecutablePath) })
         case .codex:
             let codexDir = configDirectoryURL(home: home)
             let hooksFileURL = codexDir.appendingPathComponent("hooks.json")
@@ -168,8 +169,8 @@ extension CodingAgent {
                 spacesExecutablePath: spacesExecutablePath, fileManager: fileManager)
         case .amp:
             try AgentHookAmpPluginWriter.install(
-                pluginURL: AgentHookAmpPluginWriter.pluginURL(ampHome: configDirectoryURL(home: home)),
-                spacesExecutablePath: spacesExecutablePath, fileManager: fileManager)
+                pluginURL: AgentHookAmpPluginWriter.pluginURL(ampHome: configDirectoryURL(home: home)), spacesExecutablePath: spacesExecutablePath,
+                fileManager: fileManager)
         }
     }
 
@@ -187,9 +188,14 @@ extension CodingAgent {
     func configState(home: URL, fileManager: FileManager, agentExecutablePath: String?, spacesExecutablePath: String?) -> AgentHookInstallState {
         switch self {
         case .claudeCode:
-            return AgentHookJSONWriter.installState(
-                fileURL: configDirectoryURL(home: home).appendingPathComponent("settings.json"), bindings: jsonEventBindings,
-                spacesExecutablePath: spacesExecutablePath, fileManager: fileManager)
+            let settingsURL = configDirectoryURL(home: home).appendingPathComponent("settings.json")
+            let hooks = AgentHookJSONWriter.installState(
+                fileURL: settingsURL, bindings: jsonEventBindings, spacesExecutablePath: spacesExecutablePath, fileManager: fileManager)
+            guard hooks == .current else { return hooks }
+            // The statusline is part of Claude's install: hooks without it are an install the reinstall completes.
+            let statusline = AgentHookClaudeStatusline.installState(
+                fileURL: settingsURL, spacesExecutablePath: spacesExecutablePath, fileManager: fileManager)
+            return statusline == .current ? .current : .outdated
         case .codex:
             let codexDir = configDirectoryURL(home: home)
             let json = AgentHookJSONWriter.installState(
@@ -223,8 +229,7 @@ extension CodingAgent {
         case .amp:
             // Amp has no per-plugin disable switch Spaces can read, so an installed plugin is never `.disabledByAgent`.
             return AgentHookAmpPluginWriter.installState(
-                pluginURL: AgentHookAmpPluginWriter.pluginURL(ampHome: configDirectoryURL(home: home)),
-                spacesExecutablePath: spacesExecutablePath)
+                pluginURL: AgentHookAmpPluginWriter.pluginURL(ampHome: configDirectoryURL(home: home)), spacesExecutablePath: spacesExecutablePath)
         }
     }
 

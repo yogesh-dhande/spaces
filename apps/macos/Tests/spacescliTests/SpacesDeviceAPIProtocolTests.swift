@@ -55,6 +55,32 @@ final class SpacesDeviceAPIProtocolTests: XCTestCase {
         XCTAssertEqual(decoded.availableAgents, [.claudeCode])
     }
 
+    func testReadAgentUsageCommandAndResultRoundTrip() throws {
+        let request = SpacesDeviceAPIRequest(command: .readAgentUsage, authToken: "SECRET")
+        XCTAssertTrue(request.isSafeToReplayAfterConnectionFailure)
+        XCTAssertEqual(request.commandName, "readAgentUsage")
+        XCTAssertEqual(try SpacesDeviceAPICodec.decodeRequest(SpacesDeviceAPICodec.encodeRequest(request)), request)
+
+        let reading = AgentUsageReading(
+            agent: .codex, percentLeft: 12, resetsAt: Date(timeIntervalSince1970: 1_796_888_272), asOf: Date(timeIntervalSince1970: 1_796_659_399),
+            accountKey: "account-1", planType: "prolite")
+        let response = SpacesDeviceAPIResponse(ok: true, message: "Loaded agent usage.", result: .agentUsage(.init(readings: [reading])))
+        let decoded = try SpacesDeviceAPICodec.decodeResponse(SpacesDeviceAPICodec.encodeResponse(response))
+        XCTAssertEqual(decoded.agentUsage?.readings, [reading])
+    }
+
+    /// A newer daemon can report an agent this client lacks: that reading is dropped and the rest decode.
+    func testAgentUsageResultDropsAnAgentThisBuildDoesNotKnow() throws {
+        let json = """
+            {"readings":[
+              {"agent":"claudeCode","percentLeft":40,"resetsAt":100,"asOf":50},
+              {"agent":"futureAgent","percentLeft":1,"resetsAt":100,"asOf":50}]}
+            """
+        let decoded = try JSONDecoder().decode(SpacesDeviceAgentUsageResult.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.readings.map(\.agent), [.claudeCode])
+        XCTAssertNil(decoded.readings.first?.accountKey)
+    }
+
     func testInstallAgentHooksCommandRoundTripsAndIsNotReplaySafe() throws {
         let request = SpacesDeviceAPIRequest(command: .installAgentHooks(.init(kinds: [.claudeCode, .opencode])), authToken: "SECRET")
         XCTAssertFalse(request.isSafeToReplayAfterConnectionFailure)

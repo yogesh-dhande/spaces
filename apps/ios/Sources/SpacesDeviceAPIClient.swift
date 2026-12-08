@@ -684,6 +684,18 @@ struct SpacesDeviceAPIClient: Sendable {
         return search
     }
 
+    /// The weekly subscription limit each supported coding agent reports on the device. Read-only
+    /// (replay-safe), so it uses `sendRequest`.
+    func readAgentUsage(commandChannel: SpacesDeviceAPICommandChannel? = nil) async throws -> SpacesDeviceAgentUsageResult {
+        // A cold Codex read takes longer than the default timeout, so the command's own declared one applies.
+        let request = SpacesDeviceAPIRequest(command: .readAgentUsage, authToken: settings.trimmedAuthToken, clientApp: clientAppIdentity)
+        let response = try await sendRequest(request, timeout: .seconds(request.command.descriptor.timeoutSeconds), commandChannel: commandChannel)
+        guard response.ok, let usage = response.agentUsage else {
+            throw SpacesDeviceAPIClientError.requestFailed(response.message, code: response.errorCode)
+        }
+        return usage
+    }
+
     /// Focuses the terminal already running a found conversation, else resumes it in the workspace the hit
     /// named. The mutation result's `sessionID` is the terminal to open. A conversation whose folder is
     /// gone and which its agent resumes only from that folder fails with `.invalidArgument`, and the

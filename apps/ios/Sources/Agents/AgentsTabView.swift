@@ -8,35 +8,50 @@ struct AgentsTabView: View {
     @Bindable var model: SpacesMobileAppModel
     @State private var selectedSession: SelectedTerminalSessionRoute?
     @State private var showsSessionSearch = false
+    @State private var usageEntries: [AgentUsageEntry] = []
+    private static let usageRefreshSeconds = 60.0
 
     var body: some View {
         NavigationStack {
             // An agent row is a live session the user already started, so this tab opens sessions and
             // never shows the launch screen: the shared navigation's pending-launch route stays permanently
             // empty. Resuming a not-running pin awaits the daemon here instead and opens its session.
-            content.background(Theme.bg.ignoresSafeArea()).navigationTitle("Agents").tint(Theme.accent).toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showsSessionSearch = true
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                    }.accessibilityLabel("Search Sessions").accessibilityIdentifier("agents.searchSessions")
-                }
-            }.terminalSessionNavigation(model: model, selectedSession: $selectedSession, pendingTerminalLaunch: .constant(nil)).sheet(
-                isPresented: $showsSessionSearch
-            ) { SessionSearchSheet(appModel: model, onResumed: { selectedSession = $0 }) }
+            content.task { await refreshUsageWhileVisible() }.background(Theme.bg.ignoresSafeArea()).navigationTitle("Agents").tint(Theme.accent)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showsSessionSearch = true
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                        }.accessibilityLabel("Search Sessions").accessibilityIdentifier("agents.searchSessions")
+                    }
+                }.terminalSessionNavigation(model: model, selectedSession: $selectedSession, pendingTerminalLaunch: .constant(nil)).sheet(
+                    isPresented: $showsSessionSearch
+                ) { SessionSearchSheet(appModel: model, onResumed: { selectedSession = $0 }) }
         }.accessibilityIdentifier("tab.agents")
     }
 
     @ViewBuilder private var content: some View {
-        if model.agentGroups.isEmpty {
+        if model.agentGroups.isEmpty && usageEntries.isEmpty {
             ContentUnavailableView {
                 Label("No Active Agents", systemImage: "cpu")
             } description: {
                 Text("Blocked, finished, and working coding agents show up here. Start one by running its command in a workspace terminal.")
             }
         } else {
-            List { ForEach(model.agentGroups) { group in agentGroupSection(group) } }.listStyle(.plain).scrollContentBackground(.hidden)
+            List {
+                AgentUsageBand(entries: usageEntries)
+                ForEach(model.agentGroups) { group in agentGroupSection(group) }
+            }.listStyle(.plain).scrollContentBackground(.hidden)
+        }
+    }
+
+    /// Reads the limits when the tab appears and again every `usageRefreshSeconds` while it stays on screen.
+    /// SwiftUI cancels the task when the tab goes away.
+    private func refreshUsageWhileVisible() async {
+        while !Task.isCancelled {
+            usageEntries = await model.readAgentUsageEntries()
+            try? await Task.sleep(for: .seconds(Self.usageRefreshSeconds))
         }
     }
 

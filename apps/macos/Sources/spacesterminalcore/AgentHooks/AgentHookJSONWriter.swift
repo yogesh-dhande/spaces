@@ -40,7 +40,13 @@ enum AgentHookJSONWriter {
     }
 
     /// Writes the merged hooks to `fileURL`. Creates parent directories and the file as needed.
-    static func install(fileURL: URL, bindings: [EventBinding], spacesExecutablePath: String, fileManager: FileManager = .default) throws {
+    ///
+    /// `editRoot` changes the settings object once the hooks are merged and before it is written, so a
+    /// refusal from either part leaves the file as it was.
+    static func install(
+        fileURL: URL, bindings: [EventBinding], spacesExecutablePath: String, fileManager: FileManager = .default,
+        editRoot: (inout [String: Any]) throws -> Void = { _ in }
+    ) throws {
         var root = try loadRootObject(fileURL: fileURL, fileManager: fileManager)
         var hooks: [String: Any]
         if let existingHooks = root["hooks"] {
@@ -93,6 +99,7 @@ enum AgentHookJSONWriter {
         }
 
         root["hooks"] = hooks
+        try editRoot(&root)
         try write(root: root, to: fileURL, fileManager: fileManager)
     }
 
@@ -132,7 +139,7 @@ enum AgentHookJSONWriter {
 
     // MARK: - Internals
 
-    private static func loadRootObject(fileURL: URL, fileManager: FileManager) throws -> [String: Any] {
+    static func loadRootObject(fileURL: URL, fileManager: FileManager) throws -> [String: Any] {
         guard fileManager.fileExists(atPath: fileURL.path) else { return [:] }
         let data = try Data(contentsOf: fileURL)
         guard !data.isEmpty else { return [:] }

@@ -17,6 +17,8 @@ enum DetailPane: Equatable {
     case automations
     /// The full-pane resource usage view. It measures only while it is the current pane.
     case resources
+    /// The full-pane weekly limit left for each coding agent on each device.
+    case usage
     /// The full-pane saved prompts library. Leaving it keeps an unsaved draft in memory.
     case prompts
     /// The full-pane search over the coding-agent sessions on one device. Its results are never kept
@@ -41,6 +43,9 @@ enum DetailPane: Equatable {
 
     /// Whether the resource usage view is the current pane.
     var isResources: Bool { if case .resources = self { true } else { false } }
+
+    /// Whether the usage view is the current pane.
+    var isUsage: Bool { if case .usage = self { true } else { false } }
 
     /// Whether the saved prompts library is the current pane.
     var isPrompts: Bool { if case .prompts = self { true } else { false } }

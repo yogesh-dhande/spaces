@@ -132,6 +132,13 @@ public enum AgentHookInstaller {
             home: home, fileManager: fileManager, executableResolver: &executableResolver, codexAppServer: AgentHookCodexAppServer.launchProcess)
     }
 
+    /// The executable path `kind` resolves to on this machine, found the way hook installs find it (the
+    /// daemon's `PATH`, common install directories, then the login shell's `PATH`), or nil when the agent is not installed.
+    public static func executablePath(for kind: CodingAgent, home: URL = defaultHome(), fileManager: FileManager = .default) -> String? {
+        var executableResolver = ExecutableResolver(home: home, fileManager: fileManager)
+        return resolvedExecutablePath(for: kind, executableResolver: &executableResolver)
+    }
+
     /// The profile's home, which honors an overridden `HOME`. `NSHomeDirectory()` ignores it, so an
     /// isolated-home process (an E2E lane) would otherwise read and write the real account's agent configs.
     public static func defaultHome() -> URL { SpacesProfile.currentHomeDirectory() }
