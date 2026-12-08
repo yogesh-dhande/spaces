@@ -5,8 +5,12 @@ import Foundation
 /// (which Claude Code runs after nearly every message) and so a daemon restart keeps it.
 ///
 /// Claude Code hands its `rate_limits` to the statusline command on stdin, and only for Pro, Max and
-/// Ultra accounts after the session's first reply, so there is no way to ask for a reading: the file is
-/// whatever the most recent statusline run saw.
+/// Ultra accounts after the session's first reply, so there is no way to ask for a reading.
+///
+/// Every running session reports the limit as of its OWN last reply, and Claude Code redraws idle
+/// sessions' status lines (resize, focus), so the most recent statusline run can carry a stale value.
+/// Within one weekly window the used percentage only goes up, so the file keeps the highest reading for
+/// the newest window seen: a later window replaces it, an earlier or lower reading is ignored.
 public struct ClaudeUsageStore: Sendable {
     public static let fileName = "claude-usage.json"
 
@@ -51,8 +55,15 @@ public struct ClaudeUsageStore: Sendable {
     /// Records the seven-day window found in a statusline payload. A payload without one (no
     /// subscription, no reply yet, a window Claude Code already dropped) records nothing and keeps the
     /// previous reading, which `reading(now:)` retires itself once its window has reset.
+    ///
+    /// Concurrent statusline runs can race between the read and the write; the next reply corrects it,
+    /// so there is no locking.
     public func record(statuslineInput: Data, now: Date) throws {
         guard let window = (try? JSONDecoder().decode(StatuslineInput.self, from: statuslineInput))?.rateLimits?.sevenDay else { return }
+        if let data = try? Data(contentsOf: fileURL), let current = try? JSONDecoder().decode(Stored.self, from: data) {
+            if window.resetsAt < current.resetsAt { return }
+            if window.resetsAt == current.resetsAt && window.usedPercentage < current.usedPercentage { return }
+        }
         let stored = Stored(usedPercentage: window.usedPercentage, resetsAt: window.resetsAt, recordedAt: now.timeIntervalSince1970)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(stored).write(to: fileURL, options: .atomic)

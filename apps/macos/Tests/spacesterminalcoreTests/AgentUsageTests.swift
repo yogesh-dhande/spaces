@@ -206,6 +206,63 @@
             #expect(store.reading(now: Date(timeIntervalSince1970: 1_738_857_601)) == nil)
         }
 
+        private static func weekly(_ used: Int, resetsAt: Int) -> Data {
+            Data(#"{"rate_limits":{"seven_day":{"used_percentage":\#(used),"resets_at":\#(resetsAt)}}}"#.utf8)
+        }
+
+        @Test func aLowerReadingForTheSameWindowKeepsTheHigherOne() throws {
+            let (store, directory) = makeStore()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let seen = Date(timeIntervalSince1970: 1_738_500_000)
+            try store.record(statuslineInput: Self.weekly(73, resetsAt: 1_738_857_600), now: seen)
+
+            try store.record(statuslineInput: Self.weekly(15, resetsAt: 1_738_857_600), now: seen.addingTimeInterval(60))
+
+            let reading = store.reading(now: seen.addingTimeInterval(120))
+            #expect(reading?.percentLeft == 27)
+            #expect(reading?.asOf == seen)
+        }
+
+        @Test func aHigherOrEqualReadingForTheSameWindowReplacesIt() throws {
+            let (store, directory) = makeStore()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let seen = Date(timeIntervalSince1970: 1_738_500_000)
+            try store.record(statuslineInput: Self.weekly(40, resetsAt: 1_738_857_600), now: seen)
+
+            try store.record(statuslineInput: Self.weekly(50, resetsAt: 1_738_857_600), now: seen.addingTimeInterval(60))
+            #expect(store.reading(now: seen.addingTimeInterval(61))?.percentLeft == 50)
+            #expect(store.reading(now: seen.addingTimeInterval(61))?.asOf == seen.addingTimeInterval(60))
+
+            try store.record(statuslineInput: Self.weekly(50, resetsAt: 1_738_857_600), now: seen.addingTimeInterval(120))
+            #expect(store.reading(now: seen.addingTimeInterval(121))?.asOf == seen.addingTimeInterval(120))
+        }
+
+        @Test func aReadingForALaterResetStartsTheNewWindowEvenWhenLower() throws {
+            let (store, directory) = makeStore()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let seen = Date(timeIntervalSince1970: 1_738_500_000)
+            try store.record(statuslineInput: Self.weekly(73, resetsAt: 1_738_857_600), now: seen)
+
+            try store.record(statuslineInput: Self.weekly(2, resetsAt: 1_739_462_400), now: seen.addingTimeInterval(60))
+
+            let reading = store.reading(now: seen.addingTimeInterval(120))
+            #expect(reading?.percentLeft == 98)
+            #expect(reading?.resetsAt == Date(timeIntervalSince1970: 1_739_462_400))
+        }
+
+        @Test func aReadingForAnEarlierResetIsIgnored() throws {
+            let (store, directory) = makeStore()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let seen = Date(timeIntervalSince1970: 1_738_500_000)
+            try store.record(statuslineInput: Self.weekly(10, resetsAt: 1_739_462_400), now: seen)
+
+            try store.record(statuslineInput: Self.weekly(90, resetsAt: 1_738_857_600), now: seen.addingTimeInterval(60))
+
+            let reading = store.reading(now: seen.addingTimeInterval(120))
+            #expect(reading?.percentLeft == 90)
+            #expect(reading?.asOf == seen)
+        }
+
         // MARK: - Service
 
         @Test func serviceListsEachAgentThatHasAReading() throws {
