@@ -69,11 +69,12 @@ final class TerminalViewerSmokeUITests: XCTestCase {
             app.descendants(matching: .any)["terminal.detail.\(harborFrontendSessionID)"].waitForExistence(timeout: 20),
             "The harbor frontend terminal detail did not open")
 
-        // A loopback URL is answered by the client itself with the "runs on the session's host" notice.
+        // A loopback URL is forwarded through the device's daemon, which Demo Mode has none of: the failed
+        // port listing comes back as a notice in the same dismissable banner.
         openLink("http://localhost:3000", eventLogPath: eventLogPath)
         assertBannerIsDismissable(
             identifier: "terminal.linkNotice", dismissIdentifier: "terminal.linkNotice.dismiss", in: app, eventLogPath: eventLogPath,
-            context: "loopback link notice")
+            context: "loopback forward notice")
 
         // A file link is resolved by the daemon, which Demo Mode has none of: the refused resolve is
         // the failed link open whose error banner had no way out before #650.

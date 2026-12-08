@@ -19,6 +19,7 @@ import spacesterminalui
         var progressMessages: [String] = []
         var errorMessages: [String] = []
         var noticeMessages: [String] = []
+        var actionNotices: [(message: String, actions: [TerminalPaneBannerAction])] = []
         var dismissCount = 0
         private(set) var lastCancel: (@MainActor () -> Void)?
 
@@ -28,6 +29,7 @@ import spacesterminalui
         }
         func showError(_ message: String) { errorMessages.append(message) }
         func showNotice(_ message: String) { noticeMessages.append(message) }
+        func showNotice(_ message: String, actions: [TerminalPaneBannerAction]) { actionNotices.append((message, actions)) }
         func dismiss() { dismissCount += 1 }
         // The link coordinator never touches the pane's own persistent notice; these exist only to
         // satisfy the protocol.
@@ -167,19 +169,32 @@ import spacesterminalui
         }
     }
 
+    /// Scripts what the app's forward manager answers and records what the coordinator asked of it.
+    @MainActor private final class FakePorts {
+        var outcomes: [SpacesPortForwardOutcome] = []
+        private(set) var requests: [(remotePort: Int, localPort: Int?)] = []
+        var showPortsCount = 0
+
+        func forward(remotePort: Int, localPort: Int?) async -> SpacesPortForwardOutcome {
+            requests.append((remotePort, localPort))
+            return outcomes.isEmpty ? .failed("unscripted") : outcomes.removeFirst()
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeCoordinator(
         isLocalDevice: Bool, workingDirectory: String? = nil, sender: FakeLinkSender = FakeLinkSender(), banner: RecordingBanner,
         recorder: OpenRecorder, sessionID: String = "session-\(UUID().uuidString)", deviceID: String? = nil,
-        onSpacesTerminalLink: @escaping @MainActor (SpacesTerminalDeepLink) -> Void = { _ in },
+        onSpacesTerminalLink: @escaping @MainActor (SpacesTerminalDeepLink) -> Void = { _ in }, ports: FakePorts = FakePorts(),
         untrustedLinkPresenter: any UntrustedTerminalLinkPresenting = RecordingUntrustedLinkPresenter()
     ) -> TerminalLinkOpenCoordinator {
         TerminalLinkOpenCoordinator(
             sessionID: sessionID, deviceID: deviceID ?? (isLocalDevice ? "local" : "remote-\(UUID().uuidString)"), isLocalDevice: isLocalDevice,
             workingDirectoryProvider: { workingDirectory }, requestSender: { [sender] request in try sender.send(request) },
             registry: recorder.makeRegistry(), banner: banner, openSpacesTerminalLink: onSpacesTerminalLink,
-            untrustedLinkPresenter: untrustedLinkPresenter)
+            forwardRemotePort: { remotePort, localPort in await ports.forward(remotePort: remotePort, localPort: localPort) },
+            showPorts: { ports.showPortsCount += 1 }, untrustedLinkPresenter: untrustedLinkPresenter)
     }
 
     private func metadata(
@@ -248,15 +263,115 @@ import spacesterminalui
         #expect(banner.noticeMessages.isEmpty)
     }
 
-    @Test func loopbackURLOnRemoteDeviceShowsNoticeWithoutRequest() {
+    private static let devbox = SpacesPortForwardKey(deviceID: "devbox", remotePort: 8080)
+
+    @Test func loopbackURLOnRemoteDeviceForwardsThePortAndOpensTheURLUnchanged() async {
         let banner = RecordingBanner()
         let recorder = OpenRecorder()
-        let coordinator = makeCoordinator(isLocalDevice: false, banner: banner, recorder: recorder)
+        let ports = FakePorts()
+        ports.outcomes = [.forwarded(SpacesPortForward(key: Self.devbox, deviceName: "devbox", localPort: 8080))]
+        let coordinator = makeCoordinator(isLocalDevice: false, banner: banner, recorder: recorder, ports: ports)
 
-        coordinator.openLink(["http://127.0.0.1:8080/"])
+        coordinator.openLink(["http://127.0.0.1:8080/app?x=1"])
+        await coordinator.drainActiveWorkForTesting()
+
+        #expect(ports.requests.map(\.remotePort) == [8080])
+        #expect(ports.requests.first?.localPort == nil)
+        #expect(recorder.opens.map(\.category) == [.webURL])
+        #expect(recorder.opens.first?.url.absoluteString == "http://127.0.0.1:8080/app?x=1")
+        #expect(banner.errorMessages.isEmpty && banner.noticeMessages.isEmpty && banner.actionNotices.isEmpty)
+    }
+
+    @Test func loopbackURLWithoutAPortForwardsTheSchemesDefaultPort() async {
+        let ports = FakePorts()
+        ports.outcomes = [.nothingListening(deviceName: "devbox", remotePort: 80), .nothingListening(deviceName: "devbox", remotePort: 443)]
+        let coordinator = makeCoordinator(isLocalDevice: false, banner: RecordingBanner(), recorder: OpenRecorder(), ports: ports)
+
+        coordinator.openLink(["http://localhost/"])
+        await coordinator.drainActiveWorkForTesting()
+        coordinator.openLink(["https://localhost/"])
+        await coordinator.drainActiveWorkForTesting()
+
+        #expect(ports.requests.map(\.remotePort) == [80, 443])
+    }
+
+    @Test func aForwardOnAnotherLocalPortOpensTheURLRewrittenToIt() async {
+        let recorder = OpenRecorder()
+        let ports = FakePorts()
+        ports.outcomes = [.forwarded(SpacesPortForward(key: Self.devbox, deviceName: "devbox", localPort: 8081))]
+        let coordinator = makeCoordinator(isLocalDevice: false, banner: RecordingBanner(), recorder: recorder, ports: ports)
+
+        coordinator.openLink(["http://localhost:8080/docs#intro"])
+        await coordinator.drainActiveWorkForTesting()
+
+        #expect(recorder.opens.first?.url.absoluteString == "http://localhost:8081/docs#intro")
+    }
+
+    @Test func aPortNothingListensOnShowsTheIdleNoticeAndOpensNothing() async {
+        let banner = RecordingBanner()
+        let recorder = OpenRecorder()
+        let ports = FakePorts()
+        ports.outcomes = [.nothingListening(deviceName: "devbox", remotePort: 9000)]
+        let coordinator = makeCoordinator(isLocalDevice: false, banner: banner, recorder: recorder, ports: ports)
+
+        coordinator.openLink(["http://localhost:9000/"])
+        await coordinator.drainActiveWorkForTesting()
+
+        #expect(banner.noticeMessages == ["Nothing is listening on port 9000 on devbox."])
+        #expect(recorder.opens.isEmpty)
+    }
+
+    @Test func aLocalPortClashOffersTheNextPortAndShowPorts() async {
+        let banner = RecordingBanner()
+        let recorder = OpenRecorder()
+        let ports = FakePorts()
+        let clash = SpacesPortForwardClash(
+            key: Self.devbox, deviceName: "devbox", localPort: 8080, holder: .process("node (spaces / main / web)"), suggestedLocalPort: 8081)
+        ports.outcomes = [.localPortInUse(clash), .forwarded(SpacesPortForward(key: Self.devbox, deviceName: "devbox", localPort: 8081))]
+        let coordinator = makeCoordinator(isLocalDevice: false, banner: banner, recorder: recorder, ports: ports)
+
+        coordinator.openLink(["http://localhost:8080/"])
+        await coordinator.drainActiveWorkForTesting()
 
         #expect(recorder.opens.isEmpty)
-        #expect(banner.noticeMessages == [TerminalLinkOpenCoordinator.loopbackRemoteNotice])
+        let notice = banner.actionNotices.first
+        #expect(notice?.message == "Port 8080 is already in use on this Mac by node (spaces / main / web), so devbox's 8080 can't open here.")
+        #expect(notice?.actions.map(\.title) == ["Use 8081 instead", "Show ports"])
+
+        notice?.actions[0].handler()
+        await coordinator.drainActiveWorkForTesting()
+        #expect(ports.requests.map(\.localPort) == [nil, 8081])
+        #expect(recorder.opens.first?.url.absoluteString == "http://localhost:8081/")
+
+        notice?.actions[1].handler()
+        #expect(ports.showPortsCount == 1)
+    }
+
+    @Test func aClashWithNoFreePortOffersOnlyShowPorts() async {
+        let banner = RecordingBanner()
+        let ports = FakePorts()
+        ports.outcomes = [
+            .localPortInUse(
+                SpacesPortForwardClash(key: Self.devbox, deviceName: "devbox", localPort: 8080, holder: .unknown, suggestedLocalPort: nil))
+        ]
+        let coordinator = makeCoordinator(isLocalDevice: false, banner: banner, recorder: OpenRecorder(), ports: ports)
+
+        coordinator.openLink(["http://localhost:8080/"])
+        await coordinator.drainActiveWorkForTesting()
+
+        #expect(banner.actionNotices.first?.actions.map(\.title) == ["Show ports"])
+    }
+
+    @Test func aFailedForwardShowsTheError() async {
+        let banner = RecordingBanner()
+        let ports = FakePorts()
+        ports.outcomes = [.failed("devbox is unreachable.")]
+        let coordinator = makeCoordinator(isLocalDevice: false, banner: banner, recorder: OpenRecorder(), ports: ports)
+
+        coordinator.openLink(["http://localhost:8080/"])
+        await coordinator.drainActiveWorkForTesting()
+
+        #expect(banner.errorMessages == ["devbox is unreachable."])
     }
 
     @Test func spacesTerminalDeepLinkRoutesToInAppHandlerWithoutOpeningArtifact() {
@@ -325,15 +440,17 @@ import spacesterminalui
         #expect(presenter.confirmations.isEmpty && presenter.blocks.isEmpty)
     }
 
-    @Test func osc8LoopbackLinkOnARemoteDeviceStillShowsTheNotice() {
-        let banner = RecordingBanner()
+    @Test func osc8LoopbackLinkOnARemoteDeviceIsForwardedLikeAnyOther() async {
         let recorder = OpenRecorder()
-        let coordinator = makeCoordinator(isLocalDevice: false, banner: banner, recorder: recorder)
+        let ports = FakePorts()
+        ports.outcomes = [.forwarded(SpacesPortForward(key: Self.devbox, deviceName: "devbox", localPort: 3000))]
+        let coordinator = makeCoordinator(isLocalDevice: false, banner: RecordingBanner(), recorder: recorder, ports: ports)
 
         coordinator.openLink(["http://localhost:3000/"], kind: .osc8)
+        await coordinator.drainActiveWorkForTesting()
 
-        #expect(recorder.opens.isEmpty)
-        #expect(banner.noticeMessages == [TerminalLinkOpenCoordinator.loopbackRemoteNotice])
+        #expect(ports.requests.map(\.remotePort) == [3000])
+        #expect(recorder.opens.map(\.category) == [.webURL])
     }
 
     @Test func osc8SpacesTerminalLinkStillFocusesTheSessionInApp() {

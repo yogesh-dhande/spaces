@@ -102,6 +102,11 @@ for suite in \
   SpacesDevicePushRelayClientTests \
   SpacesDeviceAlertsTests \
   SpacesDevicePushRelayDeviceIDTests \
+  SpacesDevicePortRowTests \
+  SpacesDeviceListeningPortResolverTests \
+  ServiceTunnelProtocolTests \
+  LinuxServiceTunnelPreparationTests \
+  ListeningTCPSocketEnumeratorTests \
   GhosttyRemoteSessionStateStreamServerSigpipeTests \
   GhosttyLinuxHeadlessSessionAttachmentAuthorityTests \
   GhosttyLinuxHeadlessKeyEncodingTests \

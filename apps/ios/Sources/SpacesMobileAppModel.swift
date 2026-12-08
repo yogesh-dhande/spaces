@@ -651,6 +651,9 @@ private enum SpacesMobileMutationTimeoutRecovery {
     /// entirely, which is what brings back a record whose answer failed to authenticate.
     private var retiredSessionRestoreGenerations: [String: String] = [:]
     var isShowingConnectionSettings = false
+    /// Set by a clash alert's "Show Ports"; Settings pushes the Ports screen and clears it.
+    var isShowingPorts = false
+    @ObservationIgnored let portForwarding = SpacesMobilePortForwarding()
     var isShowingWorkspaceCreateSheet = false
     var connectionNotice: String?
     var pendingPairingLink: SpacesDevicePairingLink?
@@ -1084,6 +1087,7 @@ private enum SpacesMobileMutationTimeoutRecovery {
             // legitimately needs `self` fully valid, so it alone stays last.
             overviewStreamClientsForTesting = [:]
             overviewStreamSubscriptions = makeOverviewStreamCoordinator()
+            portForwarding.attach(self)
             return
         }
 
@@ -1098,6 +1102,7 @@ private enum SpacesMobileMutationTimeoutRecovery {
         // calls below.
         overviewStreamClientsForTesting = [:]
         overviewStreamSubscriptions = makeOverviewStreamCoordinator()
+        portForwarding.attach(self)
     }
 
     init(
@@ -1134,6 +1139,7 @@ private enum SpacesMobileMutationTimeoutRecovery {
         thermalStateObserverToken = DevicePerformanceLog.inertObserverToken()
         self.overviewStreamClientsForTesting = overviewStreamClientsForTesting
         overviewStreamSubscriptions = makeOverviewStreamCoordinator()
+        portForwarding.attach(self)
     }
 
     /// The workspaces this client lists: neither archived, hidden, nor under a hidden project, matching
@@ -2337,6 +2343,37 @@ private enum SpacesMobileMutationTimeoutRecovery {
         guard let record = pairedDevices.first(where: { $0.id == deviceID }) else { return nil }
         let deviceSettings = SpacesMobileDeviceStore.settings(from: record, installationID: settings.installationID)
         return DeviceTerminalContext(deviceID: deviceID, client: client, settings: deviceSettings)
+    }
+
+    // MARK: - Port forwarding
+
+    /// The TCP ports a process on `deviceID` listens on through its loopback.
+    func listListeningPorts(deviceID: String) async throws -> [SpacesDeviceListeningPort] {
+        guard let connection = mutationConnection(forDeviceID: deviceID) else {
+            throw SpacesDeviceAPIClientError.requestFailed("This device is not reachable.", code: nil)
+        }
+        return try await connection.client.listListeningPorts(commandChannel: connection.channel)
+    }
+
+    /// Opens a raw byte tunnel to a loopback port on `deviceID`'s host, over the address the device's live
+    /// client last proved reachable.
+    func openPortTunnel(deviceID: String, remotePort: Int) async throws -> SpacesOpenedTunnel {
+        guard let context = terminalContext(forDeviceID: deviceID), let authToken = context.settings.trimmedAuthToken,
+            let certificateFingerprint = context.settings.trimmedCertificateFingerprint
+        else { throw SpacesTunnelError(code: .unauthorized, message: "This device is not paired anymore. Re-pair it in Spaces settings.") }
+        let host = await context.client.currentResolvedHost() ?? context.settings.primaryHost
+        let endpoint = SpacesTunnelEndpoint(
+            host: host, port: context.settings.port, certificateFingerprint: certificateFingerprint, authToken: authToken,
+            clientApp: SpacesMobileTunnelClientApp.make(installationID: settings.installationID, deviceName: UIDevice.current.name))
+        return try await SpacesTunnelOpener.open(.openPortTunnel(.init(port: remotePort)), endpoint: endpoint)
+    }
+
+    /// Paired devices the Ports screen lists: reachable, with a loaded overview.
+    var portsScreenDevices: [(id: String, name: String, overview: SpacesDeviceOverviewPayload)] {
+        pairedDevices.compactMap { record in
+            guard !offlineDeviceIDs.contains(record.id), let overview = overview(forDeviceID: record.id) else { return nil }
+            return (record.id, record.name, overview)
+        }
     }
 
     /// A row mutation's connection and staleness token, resolved once at the start of `run`/`restart`/
@@ -4170,6 +4207,7 @@ private enum SpacesMobileMutationTimeoutRecovery {
         connectionNotice = nil
         discardUnresolvedWorkspaceDeletions()
         browserRoutingTable.removeDevice(deviceID: id)
+        portForwarding.manager.stopForwards(ofDevice: id)
         let table = browserRoutingTable
         Task { await browserProxy.updateRoutes(table) }
         reconcileDeviceStreamsAfterIdentityChange()

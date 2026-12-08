@@ -1,4 +1,5 @@
 import Foundation
+import spacesterminalcore
 
 /// The notice a workspace start returns when one of the workspace's assigned ports is held by something
 /// else at the moment its placeholders are released.
@@ -15,7 +16,9 @@ enum WorkspaceStartPortNotice {
         let sentences = assignedPorts.compactMap { assigned -> String? in
             guard PortProbe.isInUse(port: assigned.port) else { return nil }
             let holder =
-                PortHolderLookup.holder(ofPort: assigned.port).map { "\($0.name) (pid \($0.pid))" } ?? "another program"
+                ListeningTCPSocketEnumerator.holder(ofPort: assigned.port).flatMap { socket in
+                    socket.processName.flatMap { name in socket.processID.map { "\(name) (pid \($0))" } }
+                } ?? "another program"
             return "\(assigned.name)'s port \(assigned.port) is in use by \(holder), so \(assigned.name)'s requests may reach that program instead."
         }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")

@@ -696,6 +696,17 @@ struct SpacesDeviceAPIClient: Sendable {
         return usage
     }
 
+    /// The TCP ports a process on the device listens on through its loopback. Read-only (replay-safe), so it
+    /// uses `sendRequest`.
+    func listListeningPorts(commandChannel: SpacesDeviceAPICommandChannel? = nil) async throws -> [SpacesDeviceListeningPort] {
+        let response = try await sendRequest(
+            .init(command: .listListeningPorts, authToken: settings.trimmedAuthToken, clientApp: clientAppIdentity), commandChannel: commandChannel)
+        guard response.ok, let result = response.listeningPorts else {
+            throw SpacesDeviceAPIClientError.requestFailed(response.message, code: response.errorCode)
+        }
+        return result.ports
+    }
+
     /// Focuses the terminal already running a found conversation, else resumes it in the workspace the hit
     /// named. The mutation result's `sessionID` is the terminal to open. A conversation whose folder is
     /// gone and which its agent resumes only from that folder fails with `.invalidArgument`, and the

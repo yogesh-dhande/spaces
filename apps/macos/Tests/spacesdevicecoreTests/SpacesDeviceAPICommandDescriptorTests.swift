@@ -101,6 +101,7 @@ import Testing
         case .createProject, .previewGitProject: .projectClone
         case .importProject, .exportProject: .projectConfigFile
         case .terminalTranscript: .terminalTranscript
+        case .listListeningPorts: .listeningPorts
         case .terminalControl, .terminalPasteImage, .sendTerminalInput, .state, .workspaceReviewCommentUpsert, .workspaceReviewCommentDelete,
             .workspaceReviewCommentsSend:
             .terminalControl
@@ -151,10 +152,10 @@ import Testing
             .registerPushNotifications, .unregisterPushNotifications, .visitTerminalSession, .setComeBackLater, .state, .terminalControl,
             .terminalPasteImage, .sendTerminalInput, .tailTerminalOutput, .resolveTerminalLink, .readTerminalLinkChunk, .subscribe,
             .subscribeDeviceOverview, .subscribeDeviceResources, .subscribeWorkspaceDiffSignature, .subscribeWorkspaceFileSignature,
-            .subscribeWorkspaceFileListSignature, .openServiceTunnel, .listAgentSessions, .writeAgentBrief, .readAgentBrief, .clearAgentBrief,
-            .listAutomations, .listAutomationRuns, .workspaceReviewCommentList, .workspaceReviewCommentUpsert, .workspaceReviewCommentDelete,
-            .workspaceReviewCommentsSend, .listSavedPrompts, .createSavedPrompt, .updateSavedPrompt, .deleteSavedPrompt, .recordSavedPromptUse,
-            .searchAgentSessions:
+            .subscribeWorkspaceFileListSignature, .openServiceTunnel, .openPortTunnel, .listAgentSessions, .writeAgentBrief, .readAgentBrief,
+            .clearAgentBrief, .listAutomations, .listAutomationRuns, .workspaceReviewCommentList, .workspaceReviewCommentUpsert,
+            .workspaceReviewCommentDelete, .workspaceReviewCommentsSend, .listSavedPrompts, .createSavedPrompt, .updateSavedPrompt,
+            .deleteSavedPrompt, .recordSavedPromptUse, .searchAgentSessions, .listListeningPorts:
             10
         }
     }

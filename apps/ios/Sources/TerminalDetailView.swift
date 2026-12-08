@@ -94,7 +94,11 @@ struct TerminalDetailView: View {
             awaitForegroundEndpointRefresh: {
                 await appModel.waitForForegroundEndpointRefresh(client: deviceContext.client, deviceID: deviceContext.deviceID)
             }, bridgeClient: deviceContext.client, isDemoMode: appModel.isDemoModeEnabled, openSource: openSource,
-            retainedScreens: appModel.retainedTerminalScreens)
+            retainedScreens: appModel.retainedTerminalScreens,
+            loopbackForwarding: TerminalLoopbackForwarding(
+                forward: { remotePort, localPort in
+                    await appModel.forwardPort(deviceID: deviceContext.deviceID, remotePort: remotePort, localPort: localPort)
+                }, showPorts: { appModel.showPorts() }))
         viewerModel.holdsFailedStateForLostShellResume = {
             appModel.holdsFailedLostShellState(sessionID: session.id, deviceID: deviceContext.deviceID)
         }
@@ -118,7 +122,7 @@ struct TerminalDetailView: View {
                 try? await Task.sleep(for: .seconds(2.5))
                 guard !Task.isCancelled else { return }
                 withAnimation { comeBackLaterToastID = nil }
-            }
+            }.portForwardClashAlert(model: model)
     }
 
     /// Confirms a Come Back Later mark, so a user who marks the terminal they are watching knows the

@@ -541,6 +541,7 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
                     case .terminalControl: server.handleTerminalControlRequestAsync(request) { [weak self] result in self?.finishRequest(result) }
                     case .terminalTranscript:
                         server.handleTerminalTranscriptRequestAsync(request) { [weak self] result in self?.finishRequest(result) }
+                    case .listeningPorts: server.handleListeningPortsRequestAsync(request) { [weak self] result in self?.finishRequest(result) }
                     case .workspaceGit: server.handleWorkspaceGitRequestAsync(request) { [weak self] result in self?.finishRequest(result) }
                     case .mainQueue: finishRequest(Result { try server.handleRequest(request, peerID: peerID) })
                     }
@@ -806,8 +807,8 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
                     }
 
                     if request.command.isTunnelCommand {
-                        guard case .openServiceTunnel(let tunnelRequest) = request.command else { return }
-                        let outcome = server.prepareServiceTunnel(request, tunnelRequest: tunnelRequest)
+                        guard let target = SpacesDeviceTunnelTarget(command: request.command) else { return }
+                        let outcome = server.prepareServiceTunnel(request, target: target)
                         switch outcome {
                         case .reject(let response): try Self.writeTLSResponse(try SpacesDeviceAPICodec.encodeResponseLine(response), ssl: ssl)
                         case .ready(let loopbackFD):
@@ -893,6 +894,9 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
                             case .terminalTranscript:
                                 try server.admitAndAuthorizeOnQueue(request)
                                 response = try server.handleTerminalTranscriptRequestOnWorkerQueue(request)
+                            case .listeningPorts:
+                                try server.admitAndAuthorizeOnQueue(request)
+                                response = try server.handleListeningPortsRequestOnWorkerQueue()
                             case .workspaceGit:
                                 try server.admitAndAuthorizeOnQueue(request)
                                 response = try server.handleWorkspaceGitRequestOnWorkerQueue(request)
@@ -1230,6 +1234,9 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
     /// which is the same reason the live transcript trim keeps its own preamble replay off the engine
     /// actor.
     private let terminalTranscriptQueue = DispatchQueue(label: "spaces.device.api.terminal-transcript", qos: .userInitiated)
+    /// `listListeningPorts` (descriptor lane `.listeningPorts`) opens every process's descriptor table, a
+    /// cost that scales with the machine's process count, so it stays off the shared state queue.
+    private let listeningPortsQueue = DispatchQueue(label: "spaces.device.api.listening-ports", qos: .userInitiated)
 
     /// The fixed queue behind a `SpacesDeviceAPICommandLane`, shared by both transports' dispatch chains.
     /// Covers every lane that has one stored instance; `.terminalControl` and `.workspaceGit` resolve their
@@ -1247,6 +1254,7 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
         case .projectClone: return projectCloneQueue
         case .projectConfigFile: return projectConfigFileQueue
         case .terminalTranscript: return terminalTranscriptQueue
+        case .listeningPorts: return listeningPortsQueue
         case .terminalControl, .workspaceGit, .mainQueue: preconditionFailure("\(lane) resolves its queue at the call site, not through this table.")
         }
     }
@@ -3593,7 +3601,7 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
         case .readAgentBrief(let payload): return try handleReadAgentBriefRequest(payload, context: context)
         case .clearAgentBrief(let payload): return try handleClearAgentBriefRequest(payload, context: context)
         case .killAgentSession(let payload): return try handleKillAgentSessionRequest(payload, context: context)
-        case .openServiceTunnel:
+        case .openServiceTunnel, .openPortTunnel:
             // Hijacks the connection into a raw byte pipe after this response, like a subscription;
             // it cannot be answered on the request/response path handled here.
             return SpacesDeviceAPIResponse(ok: false, message: "Tunnel requests must use the tunnel path.", errorCode: .misroutedRequest)
@@ -3608,6 +3616,9 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
         case .endAutomationAgents(let payload): return try handleEndAutomationAgentsRequest(payload, context: context)
         case .restoreSessions(let payload): return try handleRestoreSessionsRequest(payload, context: context)
         case .discardRestorableSessions(let payload): return try handleDiscardRestorableSessionsRequest(payload, context: context)
+        // Both transports divert `listListeningPorts` to its own lane before it reaches here (descriptor
+        // lane `.listeningPorts`), so this case only keeps the switch exhaustive.
+        case .listListeningPorts: return try handleListListeningPortsRequest()
         case .searchAgentSessions(let payload): return try handleSearchAgentSessionsRequest(payload, context: context)
         case .resumeAgentSession(let payload): return try handleResumeAgentSessionRequest(payload, context: context)
         case .listSavedPrompts: return try handleListSavedPromptsRequest(context: context)
@@ -3848,6 +3859,10 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
                 on: queue(for: .terminalTranscript), handler: { try $0.handleTerminalTranscriptLaneRequest(request) }, completion: completion)
         }
 
+        private func handleListeningPortsRequestAsync(
+            _ request: SpacesDeviceAPIRequest, completion: @escaping @Sendable (Result<SpacesDeviceAPIResponse, any Error>) -> Void
+        ) { dispatchAsync(on: queue(for: .listeningPorts), handler: { try $0.handleListListeningPortsRequest() }, completion: completion) }
+
         private func handleWorkspaceGitRequestAsync(
             _ request: SpacesDeviceAPIRequest, completion: @escaping @Sendable (Result<SpacesDeviceAPIResponse, any Error>) -> Void
         ) {
@@ -3903,6 +3918,10 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
 
         private func handleTerminalTranscriptRequestOnWorkerQueue(_ request: SpacesDeviceAPIRequest) throws -> SpacesDeviceAPIResponse {
             try dispatchSync(on: queue(for: .terminalTranscript)) { try $0.handleTerminalTranscriptLaneRequest(request) }
+        }
+
+        private func handleListeningPortsRequestOnWorkerQueue() throws -> SpacesDeviceAPIResponse {
+            try dispatchSync(on: queue(for: .listeningPorts)) { try $0.handleListListeningPortsRequest() }
         }
 
         private func handleWorkspaceGitRequestOnWorkerQueue(_ request: SpacesDeviceAPIRequest) throws -> SpacesDeviceAPIResponse {
@@ -4275,6 +4294,25 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
     /// Runs the `terminalTranscript` command (descriptor lane `.terminalTranscript`; see
     /// `SpacesDeviceAPICommandDescriptor`) on `terminalTranscriptQueue`, off the shared state queue the
     /// preamble replay would otherwise stall.
+    /// Lists the loopback-reachable TCP listeners on this device, each attributed to the live terminal it
+    /// runs in when there is one. The daemon and (on macOS) its router are left out, the same two
+    /// processes the resources stream reports as "Spaces itself".
+    private func handleListListeningPortsRequest() throws -> SpacesDeviceAPIResponse {
+        let terminals = try liveTerminalSessions().compactMap { entry -> SpacesDeviceListeningPortResolver.TerminalShell? in
+            guard let childPID = entry.runtimeState.childPID, childPID > 0 else { return nil }
+            return SpacesDeviceListeningPortResolver.TerminalShell(
+                sessionID: entry.sessionID, workspaceID: entry.workspaceID, shellProcessID: Int32(childPID))
+        }
+        var excludedProcessIDs: Set<Int32> = [getpid()]
+        #if os(macOS)
+            if let routerProcessID = CaddyRouterProcessLocator().currentProcessID() { excludedProcessIDs.insert(routerProcessID) }
+        #endif
+        let ports = SpacesDeviceListeningPortResolver.resolve(
+            sockets: ListeningTCPSocketEnumerator.listeningSockets(), terminals: terminals, excludedProcessIDs: excludedProcessIDs)
+        return SpacesDeviceAPIResponse(
+            ok: true, message: "Listed listening ports.", result: .listeningPorts(SpacesDeviceListeningPortsResult(ports: ports)))
+    }
+
     private func handleTerminalTranscriptLaneRequest(_ request: SpacesDeviceAPIRequest) throws -> SpacesDeviceAPIResponse {
         switch request.command {
         case .terminalTranscript(let payload): return try handleTerminalTranscriptRequest(payload)
@@ -7812,7 +7850,7 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
         /// dial's connect timeout (up to 2 seconds for a configured-but-dead service) never stalls the
         /// shared server queue. A rejection after the reservation releases the slot internally; the
         /// caller must pair `.ready` with `finishServiceTunnel()` once the splice returns.
-        func prepareServiceTunnel(_ request: SpacesDeviceAPIRequest, tunnelRequest: SpacesDeviceServiceTunnelRequest) -> LinuxServiceTunnelOutcome {
+        func prepareServiceTunnel(_ request: SpacesDeviceAPIRequest, target: SpacesDeviceTunnelTarget) -> LinuxServiceTunnelOutcome {
             // nil means the cap slot was reserved; non-nil is an early rejection issued before reserving.
             let earlyRejection: LinuxServiceTunnelOutcome?
             do {
@@ -7836,18 +7874,16 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
             if let earlyRejection { return earlyRejection }
 
             do {
-                switch try SpacesDeviceServiceTunnelResolver.resolve(tunnelRequest) {
+                switch try SpacesDeviceServiceTunnelResolver.resolve(target) {
                 case .failure(let message, let errorCode):
                     finishServiceTunnel()
                     return .reject(SpacesDeviceAPIResponse(ok: false, message: message, errorCode: errorCode))
                 case .port(let port):
                     do { return .ready(loopbackFD: try SpacesDeviceServiceTunnelDialer.dialLoopback(port: port, blocking: false)) } catch {
-                        trace("tunnel_dial_failed service=\(tunnelRequest.serviceName) port=\(port) error=\(error)")
+                        trace("tunnel_dial_failed \(target.traceLabel) port=\(port) error=\(error)")
                         finishServiceTunnel()
                         return .reject(
-                            SpacesDeviceAPIResponse(
-                                ok: false, message: "Service '\(tunnelRequest.serviceName)' is not accepting connections.",
-                                errorCode: .serviceNotRunning))
+                            SpacesDeviceAPIResponse(ok: false, message: target.notAcceptingConnectionsMessage, errorCode: .serviceNotRunning))
                     }
                 }
             } catch {

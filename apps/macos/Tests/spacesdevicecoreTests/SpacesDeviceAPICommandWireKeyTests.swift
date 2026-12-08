@@ -103,7 +103,7 @@ import spacesterminalcore
         .clearAgentBrief(SpacesDeviceAgentBriefRequest(sessionID: "session-1")),
         .killAgentSession(SpacesDeviceKillAgentSessionRequest(sessionID: "session-1")),
         .openServiceTunnel(SpacesDeviceServiceTunnelRequest(workspaceID: "workspace-1", serviceName: "web")),
-        .createAutomation(Self.automationFields),
+        .openPortTunnel(SpacesDevicePortTunnelRequest(port: 3000)), .createAutomation(Self.automationFields),
         .updateAutomation(TerminalServiceAutomationUpdatePayload(id: "automation-1", fields: Self.automationFields)),
         .setAutomationNextRun(TerminalServiceAutomationNextRunPayload(id: "automation-1", nextRunTime: "2026-01-01T00:00:00Z")),
         .deleteAutomation(SpacesDeviceAutomationReference(id: "automation-1")), .listAutomations,
@@ -144,6 +144,7 @@ import spacesterminalcore
         .deleteSavedPrompt(SpacesDeviceSavedPromptReference(id: "prompt-1")), .recordSavedPromptUse(SpacesDeviceSavedPromptReference(id: "prompt-1")),
         .searchAgentSessions(SpacesDeviceAgentSessionSearchRequest(query: "retry", page: 0, agents: [.codex])),
         .resumeAgentSession(SpacesDeviceResumeAgentSessionRequest(agent: .claudeCode, sessionKey: "session-1", workingDirectory: "/work/app")),
+        .listListeningPorts,
     ]
 
     private static let automationFields = TerminalServiceAutomationFields(
@@ -173,7 +174,7 @@ import spacesterminalcore
     ///     same enum, not case lists, so neither one can be diffed against `samples` to catch an omission.
     @Test func sampleListCoversEveryCurrentCaseExactlyOnce() {
         let keys = Set(Self.samples.map(Self.goldenWireKey))
-        #expect(keys.count == 104)
+        #expect(keys.count == 106)
         #expect(keys.count == Self.samples.count)
     }
 
@@ -287,6 +288,7 @@ import spacesterminalcore
         case .clearAgentBrief: "clearAgentBrief"
         case .killAgentSession: "killAgentSession"
         case .openServiceTunnel: "openServiceTunnel"
+        case .openPortTunnel: "openPortTunnel"
         case .createAutomation: "createAutomation"
         case .updateAutomation: "updateAutomation"
         case .setAutomationNextRun: "setAutomationNextRun"
@@ -323,6 +325,7 @@ import spacesterminalcore
         case .recordSavedPromptUse: "recordSavedPromptUse"
         case .searchAgentSessions: "searchAgentSessions"
         case .resumeAgentSession: "resumeAgentSession"
+        case .listListeningPorts: "listListeningPorts"
         }
     }
 }

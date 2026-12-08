@@ -2359,6 +2359,15 @@ public struct SpacesDeviceServiceTunnelRequest: Codable, Sendable, Equatable {
     }
 }
 
+/// Request to open a raw byte tunnel to any loopback port on the device, framed exactly like
+/// `SpacesDeviceServiceTunnelRequest`. The daemon dials `127.0.0.1:port` (then `::1`); any listening
+/// port is allowed because a paired client already has full terminal access on the device.
+public struct SpacesDevicePortTunnelRequest: Codable, Sendable, Equatable {
+    public let port: Int
+
+    public init(port: Int) { self.port = port }
+}
+
 /// Starts an arbitrary command in a new background workspace terminal on a paired device. The command
 /// runs through the workspace's interactive login shell, matching a command typed into a Spaces terminal.
 /// It intentionally does not require a recognized coding-agent executable: foreground detection promotes
@@ -2788,6 +2797,8 @@ public enum SpacesDeviceAPICommand: Sendable, Equatable {
     case killAgentSession(SpacesDeviceKillAgentSessionRequest)
     /// Hijacks the connection into a raw byte tunnel to a workspace service after one `ok` response line.
     case openServiceTunnel(SpacesDeviceServiceTunnelRequest)
+    /// Hijacks the connection into a raw byte tunnel to a loopback port on the daemon host after one `ok` response line.
+    case openPortTunnel(SpacesDevicePortTunnelRequest)
     /// Automation authoring + control on the daemon host, the remote counterparts of the profile-socket
     /// automation commands. Each routes through the daemon's one live automation scheduler, so a local and
     /// a remote caller drive the same scheduler state.
@@ -2866,6 +2877,8 @@ public enum SpacesDeviceAPICommand: Sendable, Equatable {
     /// Focuses the terminal already running a conversation found by `searchAgentSessions`, else resumes it
     /// in a new terminal in the workspace the hit named, returning the session like `resumePinnedThread`.
     case resumeAgentSession(SpacesDeviceResumeAgentSessionRequest)
+    /// Lists the TCP ports on the device that a process listens on through its loopback (a pure read).
+    case listListeningPorts
 
     public var name: String {
         switch self {
@@ -2937,6 +2950,7 @@ public enum SpacesDeviceAPICommand: Sendable, Equatable {
         case .clearAgentBrief: "clearAgentBrief"
         case .killAgentSession: "killAgentSession"
         case .openServiceTunnel: "openServiceTunnel"
+        case .openPortTunnel: "openPortTunnel"
         case .createAutomation: "createAutomation"
         case .updateAutomation: "updateAutomation"
         case .setAutomationNextRun: "setAutomationNextRun"
@@ -2971,6 +2985,7 @@ public enum SpacesDeviceAPICommand: Sendable, Equatable {
         case .recordSavedPromptUse: "recordSavedPromptUse"
         case .searchAgentSessions: "searchAgentSessions"
         case .resumeAgentSession: "resumeAgentSession"
+        case .listListeningPorts: "listListeningPorts"
         case .restoreSessions: "restoreSessions"
         case .discardRestorableSessions: "discardRestorableSessions"
         }
@@ -3072,8 +3087,10 @@ public enum SpacesDeviceAPICommand: Sendable, Equatable {
 
     /// True for commands that hand the connection over to a raw byte tunnel after one `ok` response line.
     public var isTunnelCommand: Bool {
-        if case .openServiceTunnel = self { return true }
-        return false
+        switch self {
+        case .openServiceTunnel, .openPortTunnel: return true
+        default: return false
+        }
     }
 
     /// True for any command that stops speaking newline-delimited JSON after its response — either a
@@ -3092,7 +3109,7 @@ public enum SpacesDeviceAPICommand: Sendable, Equatable {
             .resolveTerminalLink, .readTerminalLinkChunk, .tailTerminalOutput, .terminalTranscript, .agentHooksStatus, .readAgentUsage,
             .listAgentSessions, .readAgentBrief, .listAutomations, .listAutomationRuns, .workspaceFileRead, .workspaceRevisionFileRead,
             .workspaceFileList, .workspaceRefList, .workspaceDiffManifestChunk, .workspaceDiffManifestRelease, .workspaceDiffFileChunk,
-            .workspaceReviewCommentList, .listSavedPrompts, .searchAgentSessions:
+            .workspaceReviewCommentList, .listSavedPrompts, .searchAgentSessions, .listListeningPorts:
             true
         default: false
         }
@@ -3169,6 +3186,7 @@ extension SpacesDeviceAPICommand: Codable {
         case clearAgentBrief
         case killAgentSession
         case openServiceTunnel
+        case openPortTunnel
         case createAutomation
         case updateAutomation
         case setAutomationNextRun
@@ -3205,6 +3223,7 @@ extension SpacesDeviceAPICommand: Codable {
         case recordSavedPromptUse
         case searchAgentSessions
         case resumeAgentSession
+        case listListeningPorts
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3309,6 +3328,7 @@ extension SpacesDeviceAPICommand: Codable {
         case .clearAgentBrief: self = .clearAgentBrief(try container.decode(SpacesDeviceAgentBriefRequest.self, forKey: key))
         case .killAgentSession: self = .killAgentSession(try container.decode(SpacesDeviceKillAgentSessionRequest.self, forKey: key))
         case .openServiceTunnel: self = .openServiceTunnel(try container.decode(SpacesDeviceServiceTunnelRequest.self, forKey: key))
+        case .openPortTunnel: self = .openPortTunnel(try container.decode(SpacesDevicePortTunnelRequest.self, forKey: key))
         case .createAutomation: self = .createAutomation(try container.decode(TerminalServiceAutomationFields.self, forKey: key))
         case .updateAutomation: self = .updateAutomation(try container.decode(TerminalServiceAutomationUpdatePayload.self, forKey: key))
         case .setAutomationNextRun: self = .setAutomationNextRun(try container.decode(TerminalServiceAutomationNextRunPayload.self, forKey: key))
@@ -3360,6 +3380,9 @@ extension SpacesDeviceAPICommand: Codable {
         case .recordSavedPromptUse: self = .recordSavedPromptUse(try container.decode(SpacesDeviceSavedPromptReference.self, forKey: key))
         case .searchAgentSessions: self = .searchAgentSessions(try container.decode(SpacesDeviceAgentSessionSearchRequest.self, forKey: key))
         case .resumeAgentSession: self = .resumeAgentSession(try container.decode(SpacesDeviceResumeAgentSessionRequest.self, forKey: key))
+        case .listListeningPorts:
+            _ = try container.decode(SpacesDeviceAPIEmptyPayload.self, forKey: key)
+            self = .listListeningPorts
         }
     }
 
@@ -3434,6 +3457,7 @@ extension SpacesDeviceAPICommand: Codable {
         case .clearAgentBrief(let payload): try container.encode(payload, forKey: .clearAgentBrief)
         case .killAgentSession(let payload): try container.encode(payload, forKey: .killAgentSession)
         case .openServiceTunnel(let payload): try container.encode(payload, forKey: .openServiceTunnel)
+        case .openPortTunnel(let payload): try container.encode(payload, forKey: .openPortTunnel)
         case .createAutomation(let payload): try container.encode(payload, forKey: .createAutomation)
         case .updateAutomation(let payload): try container.encode(payload, forKey: .updateAutomation)
         case .setAutomationNextRun(let payload): try container.encode(payload, forKey: .setAutomationNextRun)
@@ -3470,6 +3494,7 @@ extension SpacesDeviceAPICommand: Codable {
         case .recordSavedPromptUse(let payload): try container.encode(payload, forKey: .recordSavedPromptUse)
         case .searchAgentSessions(let payload): try container.encode(payload, forKey: .searchAgentSessions)
         case .resumeAgentSession(let payload): try container.encode(payload, forKey: .resumeAgentSession)
+        case .listListeningPorts: try container.encode(SpacesDeviceAPIEmptyPayload(), forKey: .listListeningPorts)
         }
     }
 }
@@ -3574,6 +3599,7 @@ public enum SpacesDeviceAPIResult: Sendable, Equatable {
     case restoredSessions(SpacesDeviceRestoredSessionsResult)
     case savedPrompts(SpacesDeviceSavedPromptsResult)
     case agentSessionSearch(SpacesDeviceAgentSessionSearchResult)
+    case listeningPorts(SpacesDeviceListeningPortsResult)
 }
 
 extension SpacesDeviceAPIResult: Codable {
@@ -3610,6 +3636,7 @@ extension SpacesDeviceAPIResult: Codable {
         case restoredSessions
         case savedPrompts
         case agentSessionSearch
+        case listeningPorts
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3655,6 +3682,7 @@ extension SpacesDeviceAPIResult: Codable {
         case .restoredSessions: self = .restoredSessions(try container.decode(SpacesDeviceRestoredSessionsResult.self, forKey: key))
         case .savedPrompts: self = .savedPrompts(try container.decode(SpacesDeviceSavedPromptsResult.self, forKey: key))
         case .agentSessionSearch: self = .agentSessionSearch(try container.decode(SpacesDeviceAgentSessionSearchResult.self, forKey: key))
+        case .listeningPorts: self = .listeningPorts(try container.decode(SpacesDeviceListeningPortsResult.self, forKey: key))
         }
     }
 
@@ -3693,6 +3721,7 @@ extension SpacesDeviceAPIResult: Codable {
         case .restoredSessions(let payload): try container.encode(payload, forKey: .restoredSessions)
         case .savedPrompts(let payload): try container.encode(payload, forKey: .savedPrompts)
         case .agentSessionSearch(let payload): try container.encode(payload, forKey: .agentSessionSearch)
+        case .listeningPorts(let payload): try container.encode(payload, forKey: .listeningPorts)
         }
     }
 }
@@ -3810,6 +3839,8 @@ public struct SpacesDeviceAPIResponse: Codable, Sendable, Equatable {
     }
 
     public var savedPrompts: SpacesDeviceSavedPromptsResult? { if case .savedPrompts(let payload) = result { payload } else { nil } }
+
+    public var listeningPorts: SpacesDeviceListeningPortsResult? { if case .listeningPorts(let payload) = result { payload } else { nil } }
 
     public var agentSessionSearch: SpacesDeviceAgentSessionSearchResult? {
         if case .agentSessionSearch(let payload) = result { payload } else { nil }

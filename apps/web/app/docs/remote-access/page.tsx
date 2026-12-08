@@ -285,6 +285,18 @@ spaces device pair --ssh user@100.x.y.z`}</CodeBlock>
         </Prose>
       </Section>
 
+      <Section id="port-forwarding" title="Ports from a remote session">
+        <Prose>
+          When an agent in a remote terminal prints <InlineCode>http://localhost:4321</InlineCode>,
+          clicking or tapping it forwards your own <InlineCode>localhost:4321</InlineCode> to that port on
+          the machine, then opens the link. If something on your device already uses 4321, Spaces says so
+          and offers another port. The Ports list (in the Mac sidebar and in iPhone Settings) shows every
+          listening port on each connected device, the forwards that are open, and a Stop button for each.
+          On the Mac a forward stays open until you stop it, the device disconnects, or Spaces quits; on
+          iPhone until you stop it or leave the app.
+        </Prose>
+      </Section>
+
       <Section id="troubleshooting" title="Troubleshooting">
         <Prose>
           A device shown as unreachable has a short list of causes. Work down it in order; each check

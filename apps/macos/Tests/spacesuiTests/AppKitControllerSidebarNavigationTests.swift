@@ -71,28 +71,44 @@ import Testing
         #expect(target == .automations)
     }
 
-    @Test func downArrowFromResourcesSelectsUsage() {
+    @Test func downArrowFromResourcesSelectsPorts() {
         let target = AppKitController.sidebarArrowSelectionTarget(
             visibleWorkspaceIDsByProject: [("project-a", ["workspace-a", "workspace-b"]), ("project-b", ["workspace-c"])], hiddenWorkspaceIDs: [],
             selectedProjectID: nil, selectedWorkspaceID: nil, showingAlerts: false, showingAutomations: false, showingResources: true, direction: 1)
 
-        #expect(target == .usage)
+        #expect(target == .ports)
     }
 
-    @Test func downArrowFromResourcesSelectsUsageWhenNoWorkspaces() {
+    @Test func downArrowFromResourcesSelectsPortsWhenNoWorkspaces() {
         let target = AppKitController.sidebarArrowSelectionTarget(
             visibleWorkspaceIDsByProject: [], hiddenWorkspaceIDs: [], selectedProjectID: nil, selectedWorkspaceID: nil, showingAlerts: false,
             showingAutomations: false, showingResources: true, direction: 1)
 
+        #expect(target == .ports)
+    }
+
+    @Test func upArrowFromPortsSelectsResources() {
+        let target = AppKitController.sidebarArrowSelectionTarget(
+            visibleWorkspaceIDsByProject: [("project-a", ["workspace-a"])], hiddenWorkspaceIDs: [], selectedProjectID: nil, selectedWorkspaceID: nil,
+            showingAlerts: false, showingAutomations: false, showingPorts: true, direction: -1)
+
+        #expect(target == .resources)
+    }
+
+    @Test func downArrowFromPortsSelectsUsage() {
+        let target = AppKitController.sidebarArrowSelectionTarget(
+            visibleWorkspaceIDsByProject: [("project-a", ["workspace-a"])], hiddenWorkspaceIDs: [], selectedProjectID: nil, selectedWorkspaceID: nil,
+            showingAlerts: false, showingAutomations: false, showingPorts: true, direction: 1)
+
         #expect(target == .usage)
     }
 
-    @Test func upArrowFromUsageSelectsResources() {
+    @Test func upArrowFromUsageSelectsPorts() {
         let target = AppKitController.sidebarArrowSelectionTarget(
             visibleWorkspaceIDsByProject: [("project-a", ["workspace-a"])], hiddenWorkspaceIDs: [], selectedProjectID: nil, selectedWorkspaceID: nil,
             showingAlerts: false, showingAutomations: false, showingUsage: true, direction: -1)
 
-        #expect(target == .resources)
+        #expect(target == .ports)
     }
 
     @Test func downArrowFromUsageSelectsPrompts() {
@@ -101,6 +117,11 @@ import Testing
             showingAlerts: false, showingAutomations: false, showingUsage: true, direction: 1)
 
         #expect(target == .prompts)
+    }
+
+    @Test func clearingSelectionForPortsKeepsThePortsPane() {
+        #expect(
+            AppKitController.sidebarClearedSelectionPresentsPlaceholder(showingAlerts: false, showingAutomations: false, showingPorts: true) == false)
     }
 
     @Test func upArrowFromPromptsSelectsUsage() {

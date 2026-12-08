@@ -4904,22 +4904,127 @@
             XCTAssertNil(model.linkPreviewErrorMessage)
         }
 
-        func testOpenTerminalLinkNoticesLoopbackURLWithoutResolving() async {
+        private func loopbackModel(outcome: SpacesPortForwardOutcome, requests: LoopbackRequests = LoopbackRequests()) -> TerminalViewerModel {
             let settings = settings()
             let bridgeClient = SpacesDeviceAPIClient(settings: settings) { _ in
                 XCTFail("Loopback links must not trigger a resolveTerminalLink round trip.")
                 return SpacesDeviceAPIResponse(ok: false, message: "unexpected")
             }
-            let model = TerminalViewerModel(
+            return TerminalViewerModel(
                 session: session(), settings: settings, onAuthenticationRequired: { _ in }, onOpenTerminalDeepLink: { _ in },
-                bridgeClient: bridgeClient)
+                bridgeClient: bridgeClient,
+                loopbackForwarding: TerminalLoopbackForwarding(
+                    forward: { remotePort, localPort in
+                        requests.calls.append((remotePort, localPort))
+                        // A request for a specific local port is the user's pick; it binds.
+                        if let localPort, case .localPortInUse(let clash) = outcome {
+                            return .forwarded(SpacesPortForward(key: clash.key, deviceName: clash.deviceName, localPort: localPort))
+                        }
+                        return outcome
+                    }, showPorts: { requests.showedPorts = true }))
+        }
+
+        private final class LoopbackRequests: @unchecked Sendable {
+            var calls: [(Int, Int?)] = []
+            var showedPorts = false
+        }
+
+        func testOpenTerminalLinkForwardsLoopbackURLAndOpensItUnchanged() async {
+            let requests = LoopbackRequests()
+            let forward = SpacesPortForward(
+                key: SpacesPortForwardKey(deviceID: "d", remotePort: 3000), deviceName: "devbox", localPort: 3000, connectionCount: 0)
+            let model = loopbackModel(outcome: .forwarded(forward), requests: requests)
 
             await model.openTerminalLink(["http://localhost:3000/dashboard"])
 
-            XCTAssertEqual(model.linkNotice, "This address runs on the session's host machine and isn't reachable from this device yet.")
-            XCTAssertNil(model.linkPreview)
-            XCTAssertNil(model.linkPreviewErrorMessage)
-            XCTAssertFalse(model.isPreparingLinkPreview)
+            XCTAssertEqual(requests.calls.map(\.0), [3000])
+            XCTAssertEqual(model.safariLink?.url.absoluteString, "http://localhost:3000/dashboard")
+            XCTAssertNil(model.linkNotice)
+        }
+
+        func testOpenTerminalLinkRewritesURLWhenForwardLandedOnAnotherPort() async {
+            let forward = SpacesPortForward(
+                key: SpacesPortForwardKey(deviceID: "d", remotePort: 3000), deviceName: "devbox", localPort: 3001, connectionCount: 0)
+            let model = loopbackModel(outcome: .forwarded(forward))
+
+            await model.openTerminalLink(["http://localhost:3000/dashboard"])
+
+            XCTAssertEqual(model.safariLink?.url.absoluteString, "http://localhost:3001/dashboard")
+        }
+
+        func testOpenTerminalLinkNoticesWhenNothingListens() async {
+            let model = loopbackModel(outcome: .nothingListening(deviceName: "devbox", remotePort: 3000))
+
+            await model.openTerminalLink(["http://localhost:3000/"])
+
+            XCTAssertEqual(model.linkNotice, "Nothing is listening on port 3000 on devbox.")
+            XCTAssertNil(model.safariLink)
+        }
+
+        func testLoopbackClashAsksAndUseSuggestionReopensAtTheSuggestedPort() async throws {
+            let requests = LoopbackRequests()
+            let clash = SpacesPortForwardClash(
+                key: SpacesPortForwardKey(deviceID: "d", remotePort: 3000), deviceName: "devbox", localPort: 3000,
+                holder: .forward(deviceName: "MacBook Pro", remotePort: 3000), suggestedLocalPort: 3001)
+            let model = loopbackModel(outcome: .localPortInUse(clash), requests: requests)
+
+            await model.openTerminalLink(["http://localhost:3000/"])
+
+            let prompt = try XCTUnwrap(model.portForwardClash)
+            XCTAssertEqual(prompt.title, "Port 3000 is in use")
+            XCTAssertEqual(prompt.message, "MacBook Pro's 3000 is already open on this iPhone. Open devbox's 3000 at another port?")
+            XCTAssertNil(model.safariLink)
+
+            await model.usePortForwardClashSuggestion(prompt)
+
+            XCTAssertNil(model.portForwardClash)
+            XCTAssertEqual(requests.calls.last?.1, 3001)
+            XCTAssertEqual(model.safariLink?.url.absoluteString, "http://localhost:3001/")
+        }
+
+        func testSlowLoopbackForwardIsDroppedWhenANewerLinkOpenedMeanwhile() async throws {
+            let gate = AsyncGate()
+            let settings = settings()
+            let forward = SpacesPortForward(
+                key: SpacesPortForwardKey(deviceID: "d", remotePort: 3000), deviceName: "devbox", localPort: 3000, connectionCount: 0)
+            let model = TerminalViewerModel(
+                session: session(), settings: settings, onAuthenticationRequired: { _ in }, onOpenTerminalDeepLink: { _ in },
+                loopbackForwarding: TerminalLoopbackForwarding(
+                    forward: { _, _ in
+                        await gate.wait()
+                        return .forwarded(forward)
+                    }, showPorts: {}))
+
+            let slow = Task { await model.openTerminalLink(["http://localhost:3000/"]) }
+            try await Task.sleep(for: .milliseconds(50))
+            await model.openTerminalLink(["spaces://terminal/abc"])
+            await gate.open()
+            await slow.value
+
+            XCTAssertNil(model.safariLink)
+            XCTAssertNil(model.portForwardClash)
+        }
+
+        private actor AsyncGate {
+            private var isOpen = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+            func wait() async { if !isOpen { await withCheckedContinuation { waiters.append($0) } } }
+            func open() {
+                isOpen = true
+                for waiter in waiters { waiter.resume() }
+                waiters = []
+            }
+        }
+
+        func testTappedLoopbackLinkForwardsWithoutAsking() async {
+            let forward = SpacesPortForward(
+                key: SpacesPortForwardKey(deviceID: "d", remotePort: 3000), deviceName: "devbox", localPort: 3000, connectionCount: 0)
+            let model = loopbackModel(outcome: .forwarded(forward))
+
+            await model.openTappedTerminalLink(["http://localhost:3000/dashboard"], kind: .text)
+
+            XCTAssertNil(model.pendingLinkConfirmation)
+            XCTAssertNotNil(model.safariLink)
         }
 
         /// A `spaces://terminal/…` link tapped inside the terminal is an in-app navigation: it must
@@ -5092,15 +5197,6 @@
 
             XCTAssertNil(harness.model.pendingLinkConfirmation)
             XCTAssertEqual(harness.deepLinks.links, [SpacesTerminalDeepLink(sessionID: "abc")])
-        }
-
-        func testTappedLoopbackLinkShowsItsNoticeWithoutAsking() async {
-            let harness = linkTapHarness()
-
-            await harness.model.openTappedTerminalLink(["http://localhost:3000/dashboard"], kind: .text)
-
-            XCTAssertNil(harness.model.pendingLinkConfirmation)
-            XCTAssertEqual(harness.model.linkNotice, "This address runs on the session's host machine and isn't reachable from this device yet.")
         }
 
         func testTappedTextLinkWithUnknownSchemeDoesNothing() async {
@@ -5331,7 +5427,7 @@
             let model = TerminalViewerModel(
                 session: session(), settings: settings(), onAuthenticationRequired: { _ in }, onOpenTerminalDeepLink: { _ in })
             model.linkPreviewErrorMessage = "Terminal link file is not a readable regular file."
-            model.linkNotice = "This address runs on the session's host machine and isn't reachable from this device yet."
+            model.linkNotice = "Nothing is listening on port 3000 on devbox."
 
             model.dismissLinkBanners()
 
@@ -5347,7 +5443,7 @@
             model.linkPreview = preview
             model.isPreparingLinkPreview = true
             model.linkPreviewErrorMessage = "Terminal link file is not a readable regular file."
-            model.linkNotice = "This address runs on the session's host machine and isn't reachable from this device yet."
+            model.linkNotice = "Nothing is listening on port 3000 on devbox."
 
             model.dismissLinkBanners()
 
