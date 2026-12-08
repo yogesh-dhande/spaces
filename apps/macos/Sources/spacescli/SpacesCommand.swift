@@ -274,7 +274,7 @@ struct AgentCommand: ParsableCommand {
         commandName: "agent", abstract: "Manage and orchestrate coding-agent sessions.",
         subcommands: [
             AgentSignalCommand.self, AgentListCommand.self, AgentStatusCommand.self, AgentBriefCommand.self, AgentSpawnCommand.self,
-            AgentKillCommand.self, AgentSubscribeCommand.self, AgentUnsubscribeCommand.self,
+            AgentKillCommand.self, AgentSubscribeCommand.self, AgentUnsubscribeCommand.self, AgentStatuslineCommand.self,
         ])
 }
 
@@ -1082,6 +1082,23 @@ struct AgentSignalCommand: ParsableCommand {
     private static func nonEmpty(_ value: String?) -> String? {
         guard let value, !value.isEmpty else { return nil }
         return value
+    }
+}
+
+/// Claude Code's statusline command, installed by Spaces in place of the user's own (see
+/// `AgentStatuslineRelay` in spacesterminalcore). Not meant to be run by hand.
+struct AgentStatuslineCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "statusline", abstract: "Record Claude Code's usage limits, then run the statusline command Spaces replaced.")
+
+    @Option(name: .long, help: "Base64 of the statusline command to run with the same input and whose output is the status line.") var chain: String?
+
+    func run() throws {
+        let input = FileHandle.standardInput.readDataToEndOfFile()
+        let status = try AgentStatuslineRelay.relay(
+            input: input, chainedCommand: chain.flatMap(AgentStatuslineRelay.decodedChain),
+            record: { try ClaudeUsageStore.forCurrentProfile().record(statuslineInput: $0, now: Date()) })
+        if status != 0 { throw ExitCode(status) }
     }
 }
 

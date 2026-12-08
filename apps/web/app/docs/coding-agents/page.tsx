@@ -221,6 +221,32 @@ export default function CodingAgentsDocsPage() {
         </Prose>
       </Section>
 
+      <Section id="usage" title="Weekly limit">
+        <Prose>
+          Spaces shows how much of each coding agent&apos;s weekly limit is left, and when it resets,
+          for Claude Code and Codex on every connected device. On the Mac, the Usage row in the sidebar
+          opens the Usage pane. On iPhone, the top of the Agents
+          tab lists each one under &quot;Weekly limit left&quot;. Only the weekly limit is shown.
+        </Prose>
+        <Prose>
+          Each line also says when the limit resets and, when you are on pace to use it up first, an
+          estimate of when it runs out (&quot;runs out ~Thu 3:00 PM&quot;), based on how much you have
+          used so far this week. Codex is read live. Claude Code reports its limit only after a reply, so its line says when
+          the reading was taken (&quot;as of 2:14 PM&quot;), and a device you have not used lately shows
+          its last reading. Claude Code has one line per device. A Codex account used on several devices
+          shows once, listing those devices.
+        </Prose>
+        <Prose>
+          Claude Code readings come from a status line Spaces adds when it installs Claude Code&apos;s
+          hooks. Your own status line keeps working and shows exactly what it did before. If you
+          installed the hooks before Spaces showed usage, the Claude Code row in Settings → Coding Agents
+          offers Update; run it once and send a message. A project&apos;s own{" "}
+          <InlineCode>statusLine</InlineCode> setting overrides Spaces&apos;, and running{" "}
+          <InlineCode>/statusline</InlineCode> in Claude Code replaces it until you update the hooks
+          again. Codex run with a custom <InlineCode>CODEX_HOME</InlineCode> is not read.
+        </Prose>
+      </Section>
+
       <Section id="stopping" title="Stopping an agent">
         <Prose>
           End an agent and its terminal from its sidebar row, from the iPhone Agents tab, or with{" "}

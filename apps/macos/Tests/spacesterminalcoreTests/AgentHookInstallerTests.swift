@@ -250,9 +250,28 @@
             for _ in 0..<3 { try install([.claudeCode], home: home) }
 
             let contents = read(home.appendingPathComponent(".claude/settings.json"))
-            // Exactly one Spaces command per mapped event across three installs.
+            // Exactly one Spaces command per mapped event, plus the statusline, across three installs.
             let markerCount = contents.components(separatedBy: "# \(AgentHookCommand.marker)").count - 1
-            #expect(markerCount == CodingAgent.claudeCode.jsonEventBindings.count)
+            #expect(markerCount == CodingAgent.claudeCode.jsonEventBindings.count + 1)
+        }
+
+        /// Hooks installed before the statusline existed need one reinstall before Claude usage appears, and
+        /// the row that offers it is the Update row.
+        @Test func claudeHooksWithoutTheStatuslineNeedAnUpdate() throws {
+            let home = try makeHome()
+            defer { try? FileManager.default.removeItem(at: home) }
+            try makeAgentsAvailable([.claudeCode], home: home)
+            try install([.claudeCode], home: home)
+            #expect(status(home: home).first { $0.kind == .claudeCode }?.installState == .current)
+
+            let settingsURL = home.appendingPathComponent(".claude/settings.json")
+            var root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as? [String: Any])
+            root["statusLine"] = nil
+            try JSONSerialization.data(withJSONObject: root).write(to: settingsURL)
+
+            #expect(status(home: home).first { $0.kind == .claudeCode }?.installState == .outdated)
+            try install([.claudeCode], home: home)
+            #expect(status(home: home).first { $0.kind == .claudeCode }?.installState == .current)
         }
 
         // MARK: - Preserving the user's existing config

@@ -258,6 +258,9 @@ private struct DeviceSyncState {
     private var promptsRowRail: NSView?
     private var promptsRowBadge: NSTextField?
 
+    // Usage sidebar row
+    private var usageHeaderStack: NSStackView?
+    private var usageRowRail: NSView?
     // Sessions sidebar row
     private var sessionsHeaderStack: NSStackView?
     private var sessionsRowRail: NSView?
@@ -1640,6 +1643,8 @@ private struct DeviceSyncState {
             host.showAutomationsDetail()
         } else if host.showingResources {
             host.showResourcesDetail()
+        } else if host.showingUsage {
+            host.showUsageDetail()
         } else if host.showingPrompts {
             host.showPromptsDetail()
         } else if host.showingSessions {
@@ -1713,6 +1718,7 @@ private struct DeviceSyncState {
         // dot and a pre-release checkbox per device, so it repaints from them when it is open and no-ops
         // otherwise.
         host.devicePairing.refreshDeviceSettingsForDeviceStatusChange()
+        host.usage.deviceStateChanged()
         rebuildFlatSidebarData()
         // An agent changing state, an alert arriving or being dismissed, or a workspace appearing
         // changes what the cycling row counts, so the count follows the applied data.
@@ -1983,8 +1989,8 @@ private struct DeviceSyncState {
             let target = AppKitController.sidebarArrowSelectionTarget(
                 visibleWorkspaceIDsByProject: visibleWorkspaceIDsByProject, hiddenWorkspaceIDs: [], selectedProjectID: host.selectedProjectID,
                 selectedWorkspaceID: host.selectedWorkspaceID, showingAlerts: host.showingAlerts, showingAutomations: host.showingAutomations,
-                showingResources: host.showingResources, showingPrompts: host.showingPrompts, showingSessions: host.showingSessions,
-                direction: direction)
+                showingResources: host.showingResources, showingUsage: host.showingUsage, showingPrompts: host.showingPrompts,
+                showingSessions: host.showingSessions, direction: direction)
         else { return false }
         if case .workspace(let workspaceID) = target, findWorkspace(id: workspaceID) == nil { return false }
         // Leaving the Prompts pane with unsaved edits asks first, so the move may run after the answer.
@@ -1993,6 +1999,7 @@ private struct DeviceSyncState {
             case .alerts: host.alerts.showAlertsDetail(presentation: .userNavigation)
             case .automations: host.showAutomationsDetail()
             case .resources: host.showResourcesDetail()
+            case .usage: host.showUsageDetail()
             case .prompts: host.showPromptsDetail()
             case .sessions: host.showSessionsDetail()
             case .workspace(let workspaceID):
@@ -3293,7 +3300,7 @@ private struct DeviceSyncState {
             host.showingSettings = false
             if AppKitController.sidebarClearedSelectionPresentsPlaceholder(
                 showingAlerts: host.showingAlerts, showingAutomations: host.showingAutomations, showingResources: host.showingResources,
-                showingPrompts: host.showingPrompts, showingSessions: host.showingSessions)
+                showingUsage: host.showingUsage, showingPrompts: host.showingPrompts, showingSessions: host.showingSessions)
             {
                 host.showPlaceholder(presentation: .userNavigation)
             }
@@ -3732,6 +3739,59 @@ private struct DeviceSyncState {
         header.layer?.backgroundColor = NSColor.clear.cgColor
         resourcesRowRail?.isHidden = !host.showingResources
         if let rail = resourcesRowRail {
+            bindAppearanceReactiveLayer(rail) { [weak self] view in view.layer?.backgroundColor = self?.sidebarSelectionRailColor().cgColor }
+        }
+    }
+
+    func makeUsageSidebarRow() -> NSView {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.setAccessibilityIdentifier("sidebar-usage")
+
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "chart.bar", accessibilityDescription: "Usage")?.withSymbolConfiguration(
+            .init(pointSize: 11, weight: .medium))
+        icon.contentTintColor = .secondaryLabelColor
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+
+        let titleLabel = NSTextField(labelWithString: "Usage")
+        titleLabel.font = Typography.controlLabel
+        titleLabel.textColor = .labelColor
+
+        let header = NSStackView(views: [icon, titleLabel, NSView(), makeSidebarBadgeTrailingSlot()])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 6
+        header.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        header.wantsLayer = true
+        header.layer?.cornerRadius = UIRadius.regular
+        header.translatesAutoresizingMaskIntoConstraints = false
+        usageHeaderStack = header
+        header.addGestureRecognizer(NSClickGestureRecognizer(target: host, action: #selector(AppKitController.usageRowClicked)))
+
+        container.addSubview(header)
+        let rail = NSView()
+        rail.translatesAutoresizingMaskIntoConstraints = false
+        rail.wantsLayer = true
+        rail.isHidden = true
+        container.addSubview(rail)
+        usageRowRail = rail
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: container.topAnchor), header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: container.trailingAnchor), header.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            rail.leadingAnchor.constraint(equalTo: container.leadingAnchor), rail.widthAnchor.constraint(equalToConstant: 2),
+            rail.topAnchor.constraint(equalTo: header.topAnchor), rail.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+        ])
+        updateUsageRowAppearance()
+        return container
+    }
+
+    func updateUsageRowAppearance() {
+        guard let header = usageHeaderStack else { return }
+        header.layer?.borderWidth = 0
+        header.layer?.backgroundColor = NSColor.clear.cgColor
+        usageRowRail?.isHidden = !host.showingUsage
+        if let rail = usageRowRail {
             bindAppearanceReactiveLayer(rail) { [weak self] view in view.layer?.backgroundColor = self?.sidebarSelectionRailColor().cgColor }
         }
     }

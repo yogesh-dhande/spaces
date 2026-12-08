@@ -2401,6 +2401,31 @@ private enum SpacesMobileMutationTimeoutRecovery {
         savedPrompts.reconcile(reachable: reachable, pairedDeviceCount: pairedDevices.count, defaultDeviceID: defaultDeviceID)
     }
 
+    /// The weekly limit left for each coding agent on every reachable paired device, folded into the lines
+    /// the Agents tab's band shows. A device that does not answer contributes nothing. Each read uses its
+    /// own one-shot channel (`sendRequest` without a channel): the mutation channel serializes round
+    /// trips, and a slow Codex read must not hold up Stop or Resume.
+    func readAgentUsageEntries() async -> [AgentUsageEntry] {
+        let devices = pairedDevices.compactMap { record -> (id: String, name: String, client: SpacesDeviceAPIClient)? in
+            guard !offlineDeviceIDs.contains(record.id), overview(forDeviceID: record.id) != nil,
+                let client = record.id == activeDeviceID ? bridgeClient : overviewStreamClient(forDeviceID: record.id)
+            else { return nil }
+            return (record.id, record.name, client)
+        }
+        let readings = await withTaskGroup(of: [DeviceAgentUsageReading].self) { group in
+            for device in devices {
+                group.addTask {
+                    guard let usage = try? await device.client.readAgentUsage() else { return [] }
+                    return usage.readings.map { DeviceAgentUsageReading(deviceID: device.id, deviceName: device.name, reading: $0) }
+                }
+            }
+            var all: [DeviceAgentUsageReading] = []
+            for await deviceReadings in group { all += deviceReadings }
+            return all
+        }
+        return AgentUsageSummary.entries(from: readings)
+    }
+
     /// A Search Sessions sheet model wired to this app's paired devices and their connections. Each sheet
     /// opening gets its own, so nothing about a search outlives the sheet.
     func makeSessionSearchModel() -> SessionSearchModel {

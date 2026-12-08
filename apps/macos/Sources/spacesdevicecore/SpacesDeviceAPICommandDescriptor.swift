@@ -190,6 +190,9 @@ extension SpacesDeviceAPICommand {
             return Self.descriptor(wireKey: "setComeBackLater", lane: .mainQueue, timeoutSeconds: Self.defaultRequestTimeoutSeconds)
         case .agentHooksStatus:
             return Self.descriptor(wireKey: "agentHooksStatus", lane: .agentHook, timeoutSeconds: Self.agentHooksStatusRequestTimeoutSeconds)
+        case .readAgentUsage:
+            // Shares the agent-hook lane: a read may start a Codex process, which must not stall the main queue.
+            return Self.descriptor(wireKey: "readAgentUsage", lane: .agentHook, timeoutSeconds: Self.agentHooksStatusRequestTimeoutSeconds)
         case .installAgentHooks:
             return Self.descriptor(wireKey: "installAgentHooks", lane: .agentHook, timeoutSeconds: Self.longRunningMutationTimeoutSeconds)
         case .stopCodexSharedServer:

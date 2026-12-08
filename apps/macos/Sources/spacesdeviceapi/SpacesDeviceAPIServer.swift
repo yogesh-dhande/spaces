@@ -143,6 +143,7 @@ final class TerminalControlLaneRegistry: @unchecked Sendable {
 
 public final class SpacesDeviceAPIServer: @unchecked Sendable {
     typealias AgentHookStatusLoader = @Sendable () -> [AgentHookStatus]
+    typealias AgentUsageLoader = @Sendable () -> [AgentUsageReading]
     typealias AgentHookInstallHandler = @Sendable ([CodingAgent]) throws -> AgentHookInstallOutcome
     typealias AgentHookTrustHandler = @Sendable (CodingAgent) throws -> AgentHookInstallOutcome
     typealias CodexSharedServerStopHandler = @Sendable () -> AgentHookInstallOutcome
@@ -1162,6 +1163,7 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
     private let advertisedAddressesProvider: @Sendable (String) -> [String]
     private let addressWatchInterval: TimeInterval
     private let agentHookStatusLoader: AgentHookStatusLoader
+    private let agentUsageLoader: AgentUsageLoader
     private let agentHookInstallHandler: AgentHookInstallHandler
     private let agentHookTrustHandler: AgentHookTrustHandler
     private let codexSharedServerStopHandler: CodexSharedServerStopHandler
@@ -1495,6 +1497,7 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
         advertisedAddressesProvider = Self.currentAdvertisedAddresses
         addressWatchInterval = Self.defaultAddressWatchInterval
         agentHookStatusLoader = { AgentHookInstaller.status() }
+        agentUsageLoader = { AgentUsageService.shared.readings() }
         agentHookInstallHandler = { try AgentHookInstaller.install($0) }
         agentHookTrustHandler = { try AgentHookInstaller.trust($0) }
         codexSharedServerStopHandler = { AgentHookInstaller.stopCodexSharedServer() }
@@ -1527,6 +1530,7 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
         advertisedAddressesProvider: @escaping @Sendable (String) -> [String] = SpacesDeviceAPIServer.currentAdvertisedAddresses,
         addressWatchInterval: TimeInterval = SpacesDeviceAPIServer.defaultAddressWatchInterval,
         agentHookStatusLoader: @escaping AgentHookStatusLoader = { AgentHookInstaller.status() },
+        agentUsageLoader: @escaping AgentUsageLoader = { AgentUsageService.shared.readings() },
         agentHookInstallHandler: @escaping AgentHookInstallHandler = { try AgentHookInstaller.install($0) },
         agentHookTrustHandler: @escaping AgentHookTrustHandler = { try AgentHookInstaller.trust($0) },
         codexSharedServerStopHandler: @escaping CodexSharedServerStopHandler = { AgentHookInstaller.stopCodexSharedServer() },
@@ -1555,6 +1559,7 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
         self.advertisedAddressesProvider = advertisedAddressesProvider
         self.addressWatchInterval = addressWatchInterval
         self.agentHookStatusLoader = agentHookStatusLoader
+        self.agentUsageLoader = agentUsageLoader
         self.agentHookInstallHandler = agentHookInstallHandler
         self.agentHookTrustHandler = agentHookTrustHandler
         self.codexSharedServerStopHandler = codexSharedServerStopHandler
@@ -3580,7 +3585,8 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
         case .subscribe, .subscribeDeviceOverview, .subscribeDeviceResources, .subscribeWorkspaceDiffSignature, .subscribeWorkspaceFileSignature,
             .subscribeWorkspaceFileListSignature:
             return SpacesDeviceAPIResponse(ok: false, message: "Subscription requests must use the stream path.", errorCode: .misroutedRequest)
-        case .agentHooksStatus, .installAgentHooks, .trustAgentHooks, .stopCodexSharedServer: return try handleAgentHookRequest(request)
+        case .agentHooksStatus, .readAgentUsage, .installAgentHooks, .trustAgentHooks, .stopCodexSharedServer:
+            return try handleAgentHookRequest(request)
         case .spawnAgentSession(let payload): return try handleSpawnAgentSessionRequest(payload, context: context)
         case .listAgentSessions(let payload): return try handleListAgentSessionsRequest(payload, context: context)
         case .writeAgentBrief(let payload): return try handleWriteAgentBriefRequest(payload, context: context)
@@ -3617,6 +3623,8 @@ public final class SpacesDeviceAPIServer: @unchecked Sendable {
         case .agentHooksStatus:
             return SpacesDeviceAPIResponse(
                 ok: true, message: "Loaded agent hook status.", result: .agentHooksStatus(.init(agents: agentHookStatusLoader())))
+        case .readAgentUsage:
+            return SpacesDeviceAPIResponse(ok: true, message: "Loaded agent usage.", result: .agentUsage(.init(readings: agentUsageLoader())))
         case .installAgentHooks(let payload): return try handleInstallAgentHooksRequest(payload)
         case .trustAgentHooks(let payload): return try handleTrustAgentHooksRequest(payload)
         case .stopCodexSharedServer: return handleStopCodexSharedServerRequest()

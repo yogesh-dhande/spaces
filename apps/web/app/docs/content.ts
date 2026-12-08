@@ -135,7 +135,7 @@ export const docsNavGroups: DocsNavGroup[] = [
         href: "/docs/coding-agents",
         title: "Agent status",
         summary:
-          "How Spaces knows whether Claude Code, Codex, opencode, GitHub Copilot CLI, pi, or Amp is working, waiting for you, or done.",
+          "How Spaces knows whether Claude Code, Codex, opencode, GitHub Copilot CLI, pi, or Amp is working, waiting for you, or done, and how much of the weekly limit Claude Code and Codex have left.",
       },
       {
         href: "/docs/sessions",

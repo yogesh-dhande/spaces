@@ -93,7 +93,7 @@ import spacesterminalcore
         .subscribe(SpacesDeviceTerminalSubscriptionRequest(sessionID: "session-1", clientID: "client-1")),
         .resolveTerminalLink(SpacesDeviceTerminalLinkResolveRequest(sessionID: "session-1", terminalLink: "link")),
         .readTerminalLinkChunk(SpacesDeviceTerminalLinkChunkRequest(sessionID: "session-1", terminalLinkID: "link-1", offset: 0, limit: 1024)),
-        .subscribeDeviceOverview, .subscribeDeviceResources, .agentHooksStatus,
+        .subscribeDeviceOverview, .subscribeDeviceResources, .agentHooksStatus, .readAgentUsage,
         .installAgentHooks(SpacesDeviceInstallAgentHooksRequest(kinds: [.claudeCode])),
         .trustAgentHooks(SpacesDeviceTrustAgentHooksRequest(kind: .codex)), .stopCodexSharedServer,
         .spawnAgentSession(SpacesDeviceSpawnAgentSessionRequest(workspaceID: "workspace-1", command: "claude")),
@@ -154,7 +154,7 @@ import spacesterminalcore
     /// `SpacesDeviceAPIEmptyPayload`. Checked for a fully literal, exact payload in addition to the key.
     private static let emptyPayloadKeys: Set<String> = [
         "ping", "daemonStatus", "requestDaemonRestart", "startDaemonSelfUpdate", "overview", "subscribeDeviceOverview", "subscribeDeviceResources",
-        "agentHooksStatus", "listAutomations", "listSavedPrompts",
+        "agentHooksStatus", "readAgentUsage", "listAutomations", "listSavedPrompts",
     ]
 
     /// Completeness contract for `samples`, split across three layers because no single mechanism covers
@@ -173,7 +173,7 @@ import spacesterminalcore
     ///     same enum, not case lists, so neither one can be diffed against `samples` to catch an omission.
     @Test func sampleListCoversEveryCurrentCaseExactlyOnce() {
         let keys = Set(Self.samples.map(Self.goldenWireKey))
-        #expect(keys.count == 103)
+        #expect(keys.count == 104)
         #expect(keys.count == Self.samples.count)
     }
 
@@ -276,6 +276,7 @@ import spacesterminalcore
         case .subscribeDeviceOverview: "subscribeDeviceOverview"
         case .subscribeDeviceResources: "subscribeDeviceResources"
         case .agentHooksStatus: "agentHooksStatus"
+        case .readAgentUsage: "readAgentUsage"
         case .installAgentHooks: "installAgentHooks"
         case .trustAgentHooks: "trustAgentHooks"
         case .stopCodexSharedServer: "stopCodexSharedServer"

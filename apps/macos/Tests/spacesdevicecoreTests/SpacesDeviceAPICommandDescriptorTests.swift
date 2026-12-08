@@ -92,7 +92,7 @@ import Testing
     /// ever consulted.
     private static func expectedLane(for command: SpacesDeviceAPICommand) -> SpacesDeviceAPICommandLane {
         switch command {
-        case .agentHooksStatus, .installAgentHooks, .trustAgentHooks, .stopCodexSharedServer: .agentHook
+        case .agentHooksStatus, .readAgentUsage, .installAgentHooks, .trustAgentHooks, .stopCodexSharedServer: .agentHook
         case .archiveWorkspace, .deleteProject: .workspaceTeardown
         case .stopWorkspace: .workspaceStop
         case .runWorkspaceSetup: .workspaceSetup
@@ -138,7 +138,7 @@ import Testing
             .cancelAutomationRun, .endAutomationAgents, .restoreSessions, .discardRestorableSessions, .resumeAgentSession, .workspaceFileDelete,
             .workspaceFileCreateDirectory, .workspaceFileRename:
             60
-        case .agentHooksStatus: 20
+        case .agentHooksStatus, .readAgentUsage: 20
         // Clamped to `TerminalScrollbackBudget.defaultMaxBytes`, written out here as its literal value for
         // the same reason the timeouts above are: no page larger than the budget is ever served.
         case .terminalTranscript(let payload): TimeInterval(10 + (min(max(payload.maxBytes, 0), 10_000_000) + 65_535) / 65_536)
