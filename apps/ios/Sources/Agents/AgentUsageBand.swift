@@ -21,6 +21,8 @@ struct AgentUsageBand: View {
 private struct AgentUsageRow: View {
     let entry: AgentUsageEntry
 
+    private static let tickWidth: CGFloat = 2
+
     private var isLow: Bool { AgentUsageSummary.isLow(percentLeft: entry.percentLeft) }
     private var agentName: String { entry.agent == .claudeCode ? "Claude Code" : "Codex" }
 
@@ -36,6 +38,9 @@ private struct AgentUsageRow: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Theme.border)
                     Capsule().fill(isLow ? Theme.orange : Theme.accent).frame(width: max(5, proxy.size.width * CGFloat(entry.percentLeft) / 100))
+                    // The even-pace tick, kept inside the track at 0% and 100%.
+                    Capsule().fill(Theme.text).frame(width: Self.tickWidth, height: 13).offset(
+                        x: min(max(proxy.size.width * CGFloat(entry.evenPacePercentLeft) / 100 - Self.tickWidth / 2, 0), proxy.size.width - Self.tickWidth))
                 }
             }.frame(height: 5)
             // Wraps instead of truncating: the row has no action that could reveal a cut-off reset or as-of time.
@@ -43,6 +48,6 @@ private struct AgentUsageRow: View {
                 Theme.mutedSecondary
             ).fixedSize(horizontal: false, vertical: true)
         }.padding(.vertical, 9).padding(.horizontal, 20).frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
-            .accessibilityIdentifier("agents.usage.\(entry.id)")
+            .accessibilityValue(AgentUsageSummary.evenPaceText(for: entry)).accessibilityIdentifier("agents.usage.\(entry.id)")
     }
 }

@@ -110,6 +110,32 @@ import spacesterminalcore
         #expect(entry(percentLeft: 0, asOf: asOf).runsOutAt == nil)
     }
 
+    // MARK: - Even pace
+
+    @Test func evenPaceMidWindowIsTheStraightLineOverSevenDays() {
+        // Two days into the window leaves 5 of 7 days.
+        let asOf = resets.addingTimeInterval(-5 * day)
+        #expect(abs(entry(percentLeft: 50, asOf: asOf).evenPacePercentLeft - 100 * 5 / 7) < 0.001)
+    }
+
+    @Test func evenPaceIsMeasuredAtTheReadingNotAtNow() {
+        // The entry carries no notion of now: an old reading keeps the pace of its own moment.
+        let asOf = resets.addingTimeInterval(-3.5 * day)
+        #expect(abs(entry(percentLeft: 90, asOf: asOf).evenPacePercentLeft - 50) < 0.001)
+    }
+
+    @Test func evenPaceIsClampedAtTheWindowEdges() {
+        #expect(entry(percentLeft: 100, asOf: resets.addingTimeInterval(-8 * day)).evenPacePercentLeft == 100)
+        #expect(entry(percentLeft: 100, asOf: resets.addingTimeInterval(-7 * day)).evenPacePercentLeft == 100)
+        #expect(entry(percentLeft: 0, asOf: resets).evenPacePercentLeft == 0)
+        #expect(entry(percentLeft: 0, asOf: resets.addingTimeInterval(day)).evenPacePercentLeft == 0)
+    }
+
+    @Test func evenPaceTextRoundsToAWholePercent() {
+        let asOf = resets.addingTimeInterval(-5 * day)
+        #expect(AgentUsageSummary.evenPaceText(for: entry(percentLeft: 50, asOf: asOf)) == "Even pace: 71% left")
+    }
+
     @Test func detailTextLeadsWithTheEstimateForBothAgents() throws {
         let locale = Locale(identifier: "en_US")
         let zone = try #require(TimeZone(identifier: "UTC"))

@@ -231,7 +231,8 @@ export default function CodingAgentsDocsPage() {
         <Prose>
           Each line also says when the limit resets and, when you are on pace to use it up first, an
           estimate of when it runs out (&quot;runs out ~Thu 3:00 PM&quot;), based on how much you have
-          used so far this week. Codex is read live. Claude Code reports its limit only after a reply, so its line says when
+          used so far this week. A thin tick on each bar marks where the limit would be if you used it
+          evenly across the week, so a bar that reaches past the tick will last until the reset. Codex is read live. Claude Code reports its limit only after a reply, so its line says when
           the reading was taken (&quot;as of 2:14 PM&quot;), and a device you have not used lately shows
           its last reading. Claude Code has one line per device. A Codex account used on several devices
           shows once, listing those devices.

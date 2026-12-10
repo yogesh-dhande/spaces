@@ -84,6 +84,18 @@ import spacesterminalcore
         #expect(Set(trackLeadingXs).count == 1, "bars start at \(trackLeadingXs)")
     }
 
+    @Test func theEvenPaceTickSitsAtItsFractionOfTheTrack() throws {
+        let container = Self.layOut(width: 900)
+        let line = try #require(Self.descendants(of: container, as: UsageLineView.self).first)
+        let track = try #require(Self.tracks(in: line).first)
+        let tick = try #require(track.subviews.last as? ColoredBackgroundView)
+        // The reading is taken half a week into the window.
+        #expect(abs(tick.frame.midX - track.bounds.width * 0.5) < 0.5)
+        #expect(tick.frame.width == 2)
+        #expect(tick.frame.minY < 0 && tick.frame.maxY > track.bounds.height, "the tick overhangs the bar")
+        #expect(track.toolTip == "Even pace: 50% left")
+    }
+
     @Test func narrowRowsWrapTheirDetailLinesInsteadOfCuttingThemOff() {
         let container = Self.layOut(width: 542)
         let details = Self.descendants(of: container, as: NSTextField.self).filter {
