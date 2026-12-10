@@ -42,6 +42,15 @@ public struct AgentUsageEntry: Sendable, Equatable, Identifiable {
         let runOut = asOf.addingTimeInterval(Double(percentLeft) / (used / elapsed))
         return runOut < resetsAt ? runOut : nil
     }
+
+    /// The percent left an even pace would leave: a straight line from 100 at the window's start to 0 at
+    /// the reset. Measured at the reading's own `asOf` for the same reason as `runsOutAt`, so the bar's
+    /// fill and its marker describe the same moment.
+    public var evenPacePercentLeft: Double {
+        let windowStart = resetsAt.addingTimeInterval(-AgentUsageSummary.windowSeconds)
+        let elapsed = asOf.timeIntervalSince(windowStart)
+        return min(max(100 * (1 - elapsed / AgentUsageSummary.windowSeconds), 0), 100)
+    }
 }
 
 /// Folds each device's readings into the lines a client shows, and derives what the sidebar summarizes.
@@ -94,6 +103,11 @@ public enum AgentUsageSummary {
 
     /// The weekly window is always seven days.
     static let windowSeconds: TimeInterval = 7 * 86_400
+
+    /// "Even pace: 14% left", the figure the bar's marker stands for.
+    public static func evenPaceText(for entry: AgentUsageEntry) -> String {
+        "Even pace: \(Int(entry.evenPacePercentLeft.rounded()))% left"
+    }
 
     /// "runs out ~Thu 3:00 PM" when the pace exhausts the limit before the reset, else nil.
     public static func runsOutText(for entry: AgentUsageEntry, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {

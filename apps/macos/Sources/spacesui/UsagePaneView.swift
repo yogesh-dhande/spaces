@@ -134,6 +134,8 @@ import spacesterminalcore
     /// Fixed, not hugging its text, so every row's bar and percent line up across both cards.
     private static let detailWidth: CGFloat = 240
     private static let barHeight: CGFloat = 6
+    private static let paceTickWidth: CGFloat = 2
+    private static let paceTickOverhang: CGFloat = 5
     private static let trackMinimumWidth: CGFloat = 48
 
     init(entry: AgentUsageEntry) {
@@ -173,6 +175,31 @@ import spacesterminalcore
             fill.topAnchor.constraint(equalTo: track.topAnchor), fill.bottomAnchor.constraint(equalTo: track.bottomAnchor),
             fill.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: max(CGFloat(entry.percentLeft) / 100, 0.01)),
         ])
+
+        // The even-pace tick is added after the fill so it draws on top. It overhangs the track vertically,
+        // which relies on no ancestor clipping its layer. The guide spans the track up to the pace position
+        // (a multiplier cannot be zero, hence the floor); the tick is centered on the guide's end, and the
+        // required inequalities pin it inside the track at 0% and 100%.
+        let tick = ColoredBackgroundView()
+        tick.fillColor = Theme.text
+        tick.cornerRadius = Self.paceTickWidth / 2
+        tick.translatesAutoresizingMaskIntoConstraints = false
+        track.addSubview(tick)
+        let paceGuide = NSLayoutGuide()
+        track.addLayoutGuide(paceGuide)
+        let paceCenter = tick.centerXAnchor.constraint(equalTo: paceGuide.trailingAnchor)
+        paceCenter.priority = NSLayoutConstraint.Priority(750)
+        NSLayoutConstraint.activate([
+            paceGuide.leadingAnchor.constraint(equalTo: track.leadingAnchor),
+            paceGuide.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: max(CGFloat(entry.evenPacePercentLeft) / 100, 0.001)),
+            paceCenter,
+            tick.leadingAnchor.constraint(greaterThanOrEqualTo: track.leadingAnchor),
+            tick.trailingAnchor.constraint(lessThanOrEqualTo: track.trailingAnchor),
+            tick.widthAnchor.constraint(equalToConstant: Self.paceTickWidth),
+            tick.topAnchor.constraint(equalTo: track.topAnchor, constant: -Self.paceTickOverhang),
+            tick.bottomAnchor.constraint(equalTo: track.bottomAnchor, constant: Self.paceTickOverhang),
+        ])
+        track.toolTip = AgentUsageSummary.evenPaceText(for: entry)
 
         let percent = NSTextField(labelWithString: "\(entry.percentLeft)% left")
         percent.font = Typography.tabularDigits(Typography.controlLabel)
@@ -226,7 +253,8 @@ import spacesterminalcore
             detail.widthAnchor.constraint(lessThanOrEqualToConstant: Self.detailWidth), detailWidth,
         ])
         setAccessibilityElement(true)
-        setAccessibilityLabel("\(entry.title), \(entry.percentLeft)% left, \(AgentUsageSummary.detailText(for: entry))")
+        setAccessibilityLabel(
+            "\(entry.title), \(entry.percentLeft)% left, \(AgentUsageSummary.detailText(for: entry)), \(AgentUsageSummary.evenPaceText(for: entry))")
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) not available") }
