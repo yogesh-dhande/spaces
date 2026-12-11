@@ -63,7 +63,7 @@ final class SpacesDeviceAPIProtocolTests: XCTestCase {
 
         let reading = AgentUsageReading(
             agent: .codex, percentLeft: 12, resetsAt: Date(timeIntervalSince1970: 1_796_888_272), asOf: Date(timeIntervalSince1970: 1_796_659_399),
-            accountKey: "account-1", planType: "prolite")
+            accountKey: "account-1", accountEmail: "a@example.com", planType: "prolite")
         let response = SpacesDeviceAPIResponse(ok: true, message: "Loaded agent usage.", result: .agentUsage(.init(readings: [reading])))
         let decoded = try SpacesDeviceAPICodec.decodeResponse(SpacesDeviceAPICodec.encodeResponse(response))
         XCTAssertEqual(decoded.agentUsage?.readings, [reading])
@@ -73,12 +73,11 @@ final class SpacesDeviceAPIProtocolTests: XCTestCase {
     func testAgentUsageResultDropsAnAgentThisBuildDoesNotKnow() throws {
         let json = """
             {"readings":[
-              {"agent":"claudeCode","percentLeft":40,"resetsAt":100,"asOf":50},
-              {"agent":"futureAgent","percentLeft":1,"resetsAt":100,"asOf":50}]}
+              {"agent":"claudeCode","percentLeft":40,"resetsAt":100,"asOf":50,"accountKey":"k","accountEmail":"a@example.com"},
+              {"agent":"futureAgent","percentLeft":1,"resetsAt":100,"asOf":50,"accountKey":"k","accountEmail":"a@example.com"}]}
             """
         let decoded = try JSONDecoder().decode(SpacesDeviceAgentUsageResult.self, from: Data(json.utf8))
         XCTAssertEqual(decoded.readings.map(\.agent), [.claudeCode])
-        XCTAssertNil(decoded.readings.first?.accountKey)
     }
 
     func testInstallAgentHooksCommandRoundTripsAndIsNotReplaySafe() throws {

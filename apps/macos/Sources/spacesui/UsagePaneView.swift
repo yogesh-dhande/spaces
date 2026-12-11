@@ -3,7 +3,7 @@ import spacesdevicecore
 import spacesterminalcore
 
 /// The Usage pane's views: header, subtitle, one card per supported coding agent, and the footnote. Each
-/// card lists a line per Claude Code device or Codex account with its meter. The set of lines is small and
+/// card lists a line per account with its meter. The set of lines is small and
 /// changes only when a reading does, so `update` rebuilds the card contents instead of diffing them.
 @MainActor final class UsagePaneView: NSObject {
     let stack = PaneLayout.makeStack()
@@ -21,7 +21,7 @@ import spacesterminalcore
         subtitle.preferredMaxLayoutWidth = 520
         let footnote = NSTextField(
             wrappingLabelWithString:
-                "Claude Code reports its limit only after a reply, so a device you haven't used shows its last reading. Other agents are not supported yet."
+                "Claude Code reports its limit only after a reply, so an account you haven't used lately shows its last reading. Other agents are not supported yet."
         )
         footnote.font = Typography.caption
         footnote.textColor = Theme.muted
@@ -126,10 +126,12 @@ import spacesterminalcore
     @objc private func actionTapped() { actionHandler?() }
 }
 
-/// One entry: its name (with the devices beneath it for a merged Codex account), the meter, the percent
-/// left, and when the window resets.
+/// One entry: its account email with the plan beneath it, the meter, the percent left, and when the
+/// window resets.
 @MainActor final class UsageLineView: NSView {
-    private static let nameWidth: CGFloat = 150
+    private static let nameWidth: CGFloat = 210
+    /// How far a long email truncates before the detail column starts wrapping.
+    private static let nameMinimumWidth: CGFloat = 150
     private static let percentWidth: CGFloat = 76
     /// Fixed, not hugging its text, so every row's bar and percent line up across both cards.
     private static let detailWidth: CGFloat = 240
@@ -143,18 +145,17 @@ import spacesterminalcore
         translatesAutoresizingMaskIntoConstraints = false
         let isLow = AgentUsageSummary.isLow(percentLeft: entry.percentLeft)
 
-        let nameLabel = NSTextField(labelWithString: entry.title)
+        let nameLabel = NSTextField(labelWithString: entry.accountEmail)
         nameLabel.font = Typography.controlLabel
         nameLabel.textColor = Theme.text
         nameLabel.lineBreakMode = .byTruncatingTail
         var nameViews: [NSView] = [nameLabel]
-        // A Claude line is already named by its device.
-        if entry.agent == .codex {
-            let devices = NSTextField(labelWithString: entry.deviceNames.joined(separator: ", "))
-            devices.font = Typography.caption
-            devices.textColor = Theme.muted
-            devices.lineBreakMode = .byTruncatingTail
-            nameViews.append(devices)
+        if let planTitle = entry.planTitle {
+            let plan = NSTextField(labelWithString: planTitle)
+            plan.font = Typography.caption
+            plan.textColor = Theme.muted
+            plan.lineBreakMode = .byTruncatingTail
+            nameViews.append(plan)
         }
         let names = NSStackView(views: nameViews)
         names.orientation = .vertical
@@ -237,24 +238,27 @@ import spacesterminalcore
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         track.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        // In a wide pane every column keeps its width and the bar takes the rest. In a narrow one the detail
-        // column gives way first, then the names, down to the bar's minimum: the wrapped times matter more
-        // than a long device name, and the same constraints on every row keep the columns aligned.
+        // In a wide pane every column keeps its width and the bar takes the rest. In a narrow one the names
+        // truncate first, down to `nameMinimumWidth`, then the detail wraps, then the names shrink further,
+        // down to the bar's minimum: the wrapped times matter more than a long email, and the same
+        // constraints on every row keep the columns aligned.
         let detailWidth = detail.widthAnchor.constraint(equalToConstant: Self.detailWidth)
         detailWidth.priority = NSLayoutConstraint.Priority(749)
         let namesWidth = names.widthAnchor.constraint(equalToConstant: Self.nameWidth)
-        namesWidth.priority = NSLayoutConstraint.Priority(751)
+        namesWidth.priority = NSLayoutConstraint.Priority(748)
+        let namesMinimumWidth = names.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.nameMinimumWidth)
+        namesMinimumWidth.priority = NSLayoutConstraint.Priority(750)
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
             track.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.trackMinimumWidth),
             percent.widthAnchor.constraint(equalToConstant: Self.percentWidth),
-            names.widthAnchor.constraint(lessThanOrEqualToConstant: Self.nameWidth), namesWidth,
+            names.widthAnchor.constraint(lessThanOrEqualToConstant: Self.nameWidth), namesWidth, namesMinimumWidth,
             detail.widthAnchor.constraint(lessThanOrEqualToConstant: Self.detailWidth), detailWidth,
         ])
         setAccessibilityElement(true)
-        setAccessibilityLabel(
-            "\(entry.title), \(entry.percentLeft)% left, \(AgentUsageSummary.detailText(for: entry)), \(AgentUsageSummary.evenPaceText(for: entry))")
+        let accessibilityParts = [entry.accountEmail, entry.planTitle, "\(entry.percentLeft)% left", AgentUsageSummary.detailText(for: entry), AgentUsageSummary.evenPaceText(for: entry)]
+        setAccessibilityLabel(accessibilityParts.compactMap { $0 }.joined(separator: ", "))
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) not available") }

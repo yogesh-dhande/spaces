@@ -2,8 +2,8 @@ import SwiftUI
 import spacesdevicecore
 import spacesterminalcore
 
-/// The weekly limit left for each coding agent, as a header band and one meter row per Claude Code device
-/// or Codex account, atop the Agents tab's list. Nothing renders until an agent reports.
+/// The weekly limit left for each coding agent, as a header band and one meter row per account, atop the
+/// Agents tab's list. Nothing renders until an agent reports.
 struct AgentUsageBand: View {
     let entries: [AgentUsageEntry]
 
@@ -29,7 +29,7 @@ private struct AgentUsageRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline) {
-                Text("\(agentName) · \(entry.title)").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1)
+                Text("\(agentName) · \(entry.accountEmail)").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 8)
                 Text("\(entry.percentLeft)%").font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(
                     isLow ? Theme.orange : Theme.text)
@@ -44,7 +44,7 @@ private struct AgentUsageRow: View {
                 }
             }.frame(height: 5)
             // Wraps instead of truncating: the row has no action that could reveal a cut-off reset or as-of time.
-            Text(AgentUsageSummary.detailTextWithDevices(for: entry)).font(.system(size: 11, design: .monospaced)).foregroundStyle(
+            Text(AgentUsageSummary.detailTextWithPlan(for: entry)).font(.system(size: 11, design: .monospaced)).foregroundStyle(
                 Theme.mutedSecondary
             ).fixedSize(horizontal: false, vertical: true)
         }.padding(.vertical, 9).padding(.horizontal, 20).frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)

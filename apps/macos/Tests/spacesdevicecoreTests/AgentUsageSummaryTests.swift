@@ -7,43 +7,61 @@ import spacesterminalcore
 @Suite struct AgentUsageSummaryTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func claude(_ device: String, percent: Int, asOf: Date? = nil) -> DeviceAgentUsageReading {
-        DeviceAgentUsageReading(
-            deviceID: device, deviceName: device,
-            reading: AgentUsageReading(agent: .claudeCode, percentLeft: percent, resetsAt: now.addingTimeInterval(86_400), asOf: asOf ?? now))
-    }
-
-    private func codex(_ device: String, account: String?, percent: Int, asOf: Date? = nil, plan: String? = "pro") -> DeviceAgentUsageReading {
+    private func reading(
+        _ agent: CodingAgent, device: String, account: String, email: String? = nil, percent: Int, asOf: Date? = nil, resetsAt: Date? = nil,
+        plan: String? = "Pro"
+    ) -> DeviceAgentUsageReading {
         DeviceAgentUsageReading(
             deviceID: device, deviceName: device,
             reading: AgentUsageReading(
-                agent: .codex, percentLeft: percent, resetsAt: now.addingTimeInterval(86_400), asOf: asOf ?? now, accountKey: account, planType: plan)
-        )
+                agent: agent, percentLeft: percent, resetsAt: resetsAt ?? now.addingTimeInterval(86_400), asOf: asOf ?? now, accountKey: account,
+                accountEmail: email ?? "\(account)@example.com", planType: plan))
     }
 
-    @Test func aCodexAccountOnTwoDevicesShowsOnceListingBothDevices() {
+    @Test func anAccountOnTwoDevicesShowsOnceWithTheHighestUseOfTheWindow() {
+        for agent in [CodingAgent.claudeCode, .codex] {
+            let entries = AgentUsageSummary.entries(from: [
+                reading(agent, device: "devbox", account: "acct-1", percent: 40, asOf: now.addingTimeInterval(30)),
+                reading(agent, device: "MacBook Pro", account: "acct-1", percent: 78, asOf: now),
+            ])
+            #expect(entries.count == 1)
+            // The older reading wins because it reports more used; the line shows that reading's time.
+            #expect(entries[0].percentLeft == 40)
+            #expect(entries[0].asOf == now.addingTimeInterval(30))
+            #expect(entries[0].id == "\(agent.rawValue):acct-1")
+        }
+    }
+
+    @Test func equalReadingsFromTwoDevicesCarryTheLaterAsOfInEitherOrder() {
+        let early = reading(.claudeCode, device: "a", account: "acct-1", percent: 40, asOf: now)
+        let late = reading(.claudeCode, device: "b", account: "acct-1", percent: 40, asOf: now.addingTimeInterval(600))
+        #expect(AgentUsageSummary.entries(from: [early, late]).map(\.asOf) == [late.reading.asOf])
+        #expect(AgentUsageSummary.entries(from: [late, early]).map(\.asOf) == [late.reading.asOf])
+    }
+
+    @Test func aLaterWindowWinsEvenWhenItsUseIsLower() {
         let entries = AgentUsageSummary.entries(from: [
-            codex("devbox", account: "acct-1", percent: 80, asOf: now),
-            codex("MacBook Pro", account: "acct-1", percent: 78, asOf: now.addingTimeInterval(30)),
+            reading(.codex, device: "a", account: "acct-1", percent: 5, resetsAt: now.addingTimeInterval(86_400)),
+            reading(.codex, device: "b", account: "acct-1", percent: 95, resetsAt: now.addingTimeInterval(86_400 * 8)),
         ])
-        #expect(entries.count == 1)
-        #expect(entries[0].deviceNames == ["devbox", "MacBook Pro"])
-        // The freshest reading of the account wins.
-        #expect(entries[0].percentLeft == 78)
-        #expect(entries[0].title == "Pro plan")
+        #expect(entries.map(\.percentLeft) == [95])
     }
 
-    @Test func differentCodexAccountsStaySeparate() {
-        let entries = AgentUsageSummary.entries(from: [codex("a", account: "acct-1", percent: 80), codex("b", account: "acct-2", percent: 40)])
+    @Test func differentAccountsStaySeparateEvenOnTheSameDevice() {
+        let entries = AgentUsageSummary.entries(from: [
+            reading(.claudeCode, device: "devbox", account: "acct-1", percent: 80), reading(.claudeCode, device: "devbox", account: "acct-2", percent: 40),
+        ])
         #expect(entries.count == 2)
     }
 
-    @Test func claudeStaysOneLinePerDeviceAndListsFirst() {
+    @Test func claudeListsFirstThenCodexEachByEmail() {
         let entries = AgentUsageSummary.entries(from: [
-            codex("devbox", account: "acct-1", percent: 88), claude("MacBook Pro", percent: 18), claude("devbox", percent: 64),
+            reading(.codex, device: "devbox", account: "x", email: "a@example.com", percent: 88),
+            reading(.claudeCode, device: "d", account: "y", email: "zed@example.com", percent: 18),
+            reading(.claudeCode, device: "d", account: "z", email: "amy@example.com", percent: 64),
         ])
         #expect(entries.map(\.agent) == [.claudeCode, .claudeCode, .codex])
-        #expect(entries.map(\.title) == ["devbox", "MacBook Pro", "Pro plan"])
+        #expect(entries.map(\.accountEmail) == ["amy@example.com", "zed@example.com", "a@example.com"])
     }
 
     @Test func claudeDetailCarriesItsAgeAndCodexDoesNot() throws {
@@ -53,9 +71,9 @@ import spacesterminalcore
         let resets = Date(timeIntervalSince1970: midnightUTC + 9 * 3_600)
         let asOf = resets.addingTimeInterval(-3_600 * 5)
         let claudeEntry = AgentUsageEntry(
-            id: "c", agent: .claudeCode, title: "devbox", deviceNames: ["devbox"], percentLeft: 18, resetsAt: resets, asOf: asOf)
+            id: "c", agent: .claudeCode, accountEmail: "a@example.com", planTitle: nil, percentLeft: 18, resetsAt: resets, asOf: asOf)
         let codexEntry = AgentUsageEntry(
-            id: "x", agent: .codex, title: "Pro plan", deviceNames: ["devbox"], percentLeft: 88, resetsAt: resets, asOf: asOf)
+            id: "x", agent: .codex, accountEmail: "a@example.com", planTitle: nil, percentLeft: 88, resetsAt: resets, asOf: asOf)
         let claudeText = AgentUsageSummary.detailText(for: claudeEntry, locale: locale, timeZone: zone)
         let codexText = AgentUsageSummary.detailText(for: codexEntry, locale: locale, timeZone: zone)
         #expect(claudeText.hasPrefix("resets "))
@@ -65,16 +83,17 @@ import spacesterminalcore
         #expect(codexText.hasPrefix("resets "))
     }
 
-    @Test func codexDetailLeadsWithItsDevicesAndClaudeDoesNot() throws {
+    @Test func detailTextLeadsWithThePlanWhenThereIsOne() throws {
         let locale = Locale(identifier: "en_US")
         let zone = try #require(TimeZone(identifier: "UTC"))
         let entries = AgentUsageSummary.entries(from: [
-            claude("devbox", percent: 40), codex("MacBook Pro", account: "a", percent: 88), codex("devbox", account: "a", percent: 88),
+            reading(.claudeCode, device: "d", account: "a", email: "a@example.com", percent: 40, plan: "Ultra"),
+            reading(.codex, device: "d", account: "b", email: "b@example.com", percent: 40, plan: nil),
         ])
-        let codexText = AgentUsageSummary.detailTextWithDevices(for: entries[1], locale: locale, timeZone: zone)
-        let claudeText = AgentUsageSummary.detailTextWithDevices(for: entries[0], locale: locale, timeZone: zone)
-        #expect(codexText.hasPrefix("devbox, MacBook Pro · resets "))
-        #expect(claudeText.hasPrefix("resets "))
+        #expect(entries[0].planTitle == "Ultra plan")
+        #expect(entries[1].planTitle == nil)
+        #expect(AgentUsageSummary.detailTextWithPlan(for: entries[0], locale: locale, timeZone: zone).hasPrefix("Ultra plan · resets "))
+        #expect(AgentUsageSummary.detailTextWithPlan(for: entries[1], locale: locale, timeZone: zone).hasPrefix("resets "))
     }
 
     // MARK: - Run-out estimate
@@ -83,8 +102,8 @@ import spacesterminalcore
     private let resets = Date(timeIntervalSince1970: 1_799_971_200 + 9 * 3_600)
     private let day: TimeInterval = 86_400
 
-    private func entry(agent: CodingAgent = .claudeCode, percentLeft: Int, asOf: Date, devices: [String] = ["devbox"]) -> AgentUsageEntry {
-        AgentUsageEntry(id: "e", agent: agent, title: "t", deviceNames: devices, percentLeft: percentLeft, resetsAt: resets, asOf: asOf)
+    private func entry(agent: CodingAgent = .claudeCode, percentLeft: Int, asOf: Date) -> AgentUsageEntry {
+        AgentUsageEntry(id: "e", agent: agent, accountEmail: "t@example.com", planTitle: nil, percentLeft: percentLeft, resetsAt: resets, asOf: asOf)
     }
 
     @Test func paceThatExhaustsTheLimitBeforeTheResetGivesAnEstimate() {
@@ -142,13 +161,13 @@ import spacesterminalcore
         let asOf = resets.addingTimeInterval(-3.5 * day)
         func plain(_ text: String) -> String { text.replacingOccurrences(of: "\u{202F}", with: " ") }
         let claudeEntry = entry(percentLeft: 25, asOf: asOf)
-        let codexEntry = entry(agent: .codex, percentLeft: 25, asOf: asOf, devices: ["devbox", "MacBook Pro"])
+        let codexEntry = entry(agent: .codex, percentLeft: 25, asOf: asOf)
         #expect(
             plain(AgentUsageSummary.detailText(for: claudeEntry, locale: locale, timeZone: zone))
                 == "runs out ~Wed 1:00 AM · resets Fri 9:00 AM · as of 9:00 PM")
         #expect(
-            plain(AgentUsageSummary.detailTextWithDevices(for: codexEntry, locale: locale, timeZone: zone))
-                == "devbox, MacBook Pro · runs out ~Wed 1:00 AM · resets Fri 9:00 AM")
+            plain(AgentUsageSummary.detailText(for: codexEntry, locale: locale, timeZone: zone))
+                == "runs out ~Wed 1:00 AM · resets Fri 9:00 AM")
         #expect(
             plain(AgentUsageSummary.detailText(for: claudeEntry, includesRunsOut: false, locale: locale, timeZone: zone))
                 == "resets Fri 9:00 AM · as of 9:00 PM")
@@ -160,6 +179,7 @@ import spacesterminalcore
     @Test func planTitlesNameThePlan() {
         #expect(AgentUsageSummary.planTitle("pro") == "Pro plan")
         #expect(AgentUsageSummary.planTitle("prolite") == "Pro Lite plan")
-        #expect(AgentUsageSummary.planTitle(nil) == "Account")
+        #expect(AgentUsageSummary.planTitle("Ultra") == "Ultra plan")
+        #expect(AgentUsageSummary.planTitle(nil) == nil)
     }
 }

@@ -31,6 +31,14 @@
               "seven_day":{"used_percentage":41.2,"resets_at":1738857600}}}
             """.utf8)
 
+        private static var capturedAccountResult: [String: Any] { [
+            "account": ["type": "chatgpt", "email": "dev@example.com", "planType": "prolite", "workspaceName": NSNull()],
+            "requiresOpenaiAuth": true,
+        ] }
+
+        private static let account = ClaudeAccount(key: "uuid-1", email: "one@example.com", plan: "Ultra")
+        private static let otherAccount = ClaudeAccount(key: "uuid-2", email: "two@example.com", plan: nil)
+
         private static func codexResult(primary: [String: Any]?, secondary: [String: Any]?) -> [String: Any] {
             var snapshot: [String: Any] = ["planType": "plus"]
             if let primary { snapshot["primary"] = primary }
@@ -55,12 +63,14 @@
         // MARK: - Codex result
 
         @Test func capturedCodexResultBecomesAWeeklyReading() {
-            let reading = CodexUsageReader.reading(fromRateLimitsResult: Self.capturedCodexResult, fetchedAt: Self.fetchTime)
+            let reading = CodexUsageReader.reading(
+                fromRateLimitsResult: Self.capturedCodexResult, accountResult: Self.capturedAccountResult, fetchedAt: Self.fetchTime)
             #expect(
                 reading
                     == AgentUsageReading(
                         agent: .codex, percentLeft: 12, resetsAt: Date(timeIntervalSince1970: 1_796_888_272), asOf: Self.fetchTime,
-                        accountKey: "c742674c-047a-40c2-82b2-8b93932b3f91", planType: "prolite"))
+                        accountKey: "c742674c-047a-40c2-82b2-8b93932b3f91", accountEmail: "dev@example.com",
+                        planType: "prolite"))
         }
 
         @Test func weeklyWindowIsChosenByDurationNotSlot() {
@@ -68,9 +78,9 @@
             let week: [String: Any] = ["usedPercent": 64, "windowDurationMins": 10080, "resetsAt": 1_796_888_272]
 
             let weekInSecondary = CodexUsageReader.reading(
-                fromRateLimitsResult: Self.codexResult(primary: session, secondary: week), fetchedAt: Self.fetchTime)
+                fromRateLimitsResult: Self.codexResult(primary: session, secondary: week), accountResult: Self.capturedAccountResult, fetchedAt: Self.fetchTime)
             let weekInPrimary = CodexUsageReader.reading(
-                fromRateLimitsResult: Self.codexResult(primary: week, secondary: session), fetchedAt: Self.fetchTime)
+                fromRateLimitsResult: Self.codexResult(primary: week, secondary: session), accountResult: Self.capturedAccountResult, fetchedAt: Self.fetchTime)
 
             #expect(weekInSecondary?.percentLeft == 36)
             #expect(weekInPrimary?.percentLeft == 36)
@@ -81,10 +91,26 @@
             let undated: [String: Any] = ["usedPercent": 30, "windowDurationMins": 10080]
 
             #expect(
-                CodexUsageReader.reading(fromRateLimitsResult: Self.codexResult(primary: session, secondary: nil), fetchedAt: Self.fetchTime) == nil)
+                CodexUsageReader.reading(
+                    fromRateLimitsResult: Self.codexResult(primary: session, secondary: nil), accountResult: Self.capturedAccountResult,
+                    fetchedAt: Self.fetchTime) == nil)
             #expect(
-                CodexUsageReader.reading(fromRateLimitsResult: Self.codexResult(primary: undated, secondary: nil), fetchedAt: Self.fetchTime) == nil)
-            #expect(CodexUsageReader.reading(fromRateLimitsResult: [:], fetchedAt: Self.fetchTime) == nil)
+                CodexUsageReader.reading(
+                    fromRateLimitsResult: Self.codexResult(primary: undated, secondary: nil), accountResult: Self.capturedAccountResult,
+                    fetchedAt: Self.fetchTime) == nil)
+            #expect(CodexUsageReader.reading(fromRateLimitsResult: [:], accountResult: Self.capturedAccountResult, fetchedAt: Self.fetchTime) == nil)
+        }
+
+        @Test func aReadingNeedsTheAccountsEmailAndId() {
+            let noEmail: [String: Any] = ["account": ["type": "apiKey"]]
+            var noAccountId = Self.capturedCodexResult
+            noAccountId["accountId"] = nil
+            #expect(
+                CodexUsageReader.reading(fromRateLimitsResult: Self.capturedCodexResult, accountResult: noEmail, fetchedAt: Self.fetchTime) == nil)
+            #expect(CodexUsageReader.reading(fromRateLimitsResult: Self.capturedCodexResult, accountResult: [:], fetchedAt: Self.fetchTime) == nil)
+            #expect(
+                CodexUsageReader.reading(fromRateLimitsResult: noAccountId, accountResult: Self.capturedAccountResult, fetchedAt: Self.fetchTime)
+                    == nil)
         }
 
         // MARK: - Codex reader
@@ -113,6 +139,7 @@
         @Test func readerAsksCodexAndCachesTheAnswerForAMinute() {
             let codex = FakeCodexAppServer()
             codex.rateLimitsResult = Self.capturedCodexResult
+            codex.accountResult = Self.capturedAccountResult
             let clock = Clock(Self.fetchTime)
             let reader = reader(codex, clock: clock)
 
@@ -120,6 +147,7 @@
             clock.advance(59)
             let second = reader.reading()
             #expect(first?.percentLeft == 12)
+            #expect(first?.accountEmail == "dev@example.com")
             #expect(first?.asOf == Self.fetchTime)
             #expect(second == first)
             #expect(codex.launchCount == 1)
@@ -135,11 +163,17 @@
 
             let missing = FakeCodexAppServer()
             missing.rateLimitsResult = Self.capturedCodexResult
+            missing.accountResult = Self.capturedAccountResult
             #expect(reader(missing, clock: clock, executable: nil).reading() == nil)
             #expect(missing.launchCount == 0)
 
             let signedOut = FakeCodexAppServer()
             #expect(reader(signedOut, clock: clock).reading() == nil)
+
+            let noEmail = FakeCodexAppServer()
+            noEmail.rateLimitsResult = Self.capturedCodexResult
+            noEmail.accountResult = ["account": NSNull()]
+            #expect(reader(noEmail, clock: clock).reading() == nil)
 
             let broken = FakeCodexAppServer(behavior: .failsToLaunch("no such file"))
             #expect(reader(broken, clock: clock).reading() == nil)
@@ -167,11 +201,30 @@
             defer { try? FileManager.default.removeItem(at: directory) }
             let seen = Date(timeIntervalSince1970: 1_738_500_000)
 
-            try store.record(statuslineInput: Self.documentedStatuslineInput, now: seen)
+            try store.record(statuslineInput: Self.documentedStatuslineInput, account: Self.account, now: seen)
 
-            let reading = store.reading(now: seen.addingTimeInterval(600))
+            let readings = store.readings(now: seen.addingTimeInterval(600))
             #expect(
-                reading == AgentUsageReading(agent: .claudeCode, percentLeft: 59, resetsAt: Date(timeIntervalSince1970: 1_738_857_600), asOf: seen))
+                readings
+                    == [
+                        AgentUsageReading(
+                            agent: .claudeCode, percentLeft: 59, resetsAt: Date(timeIntervalSince1970: 1_738_857_600), asOf: seen,
+                            accountKey: "uuid-1", accountEmail: "one@example.com", planType: "Ultra")
+                    ])
+        }
+
+        @Test func twoAccountsOnOneDeviceKeepTheirOwnReadings() throws {
+            let (store, directory) = makeStore()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let seen = Date(timeIntervalSince1970: 1_738_500_000)
+            try store.record(statuslineInput: Self.weekly(73, resetsAt: 1_738_857_600), account: Self.account, now: seen)
+
+            try store.record(statuslineInput: Self.weekly(10, resetsAt: 1_738_857_600), account: Self.otherAccount, now: seen.addingTimeInterval(60))
+
+            let readings = store.readings(now: seen.addingTimeInterval(120)).sorted { $0.accountKey < $1.accountKey }
+            #expect(readings.map(\.accountKey) == ["uuid-1", "uuid-2"])
+            #expect(readings.map(\.percentLeft) == [27, 90])
+            #expect(readings.map(\.planType) == ["Ultra", nil])
         }
 
         @Test func inputWithoutASevenDayWindowRecordsNothing() throws {
@@ -182,28 +235,45 @@
                 #"{"rate_limits":{"seven_day":{"used_percentage":null}}}"#, "not json", "",
             ]
 
-            for input in inputs { try store.record(statuslineInput: Data(input.utf8), now: Date(timeIntervalSince1970: 1_738_500_000)) }
+            for input in inputs {
+                try store.record(statuslineInput: Data(input.utf8), account: Self.account, now: Date(timeIntervalSince1970: 1_738_500_000))
+            }
 
-            #expect(store.reading(now: Date(timeIntervalSince1970: 1_738_500_001)) == nil)
+            #expect(store.readings(now: Date(timeIntervalSince1970: 1_738_500_001)).isEmpty)
         }
 
         @Test func aLaterInputWithoutTheWindowKeepsTheLastReading() throws {
             let (store, directory) = makeStore()
             defer { try? FileManager.default.removeItem(at: directory) }
             let seen = Date(timeIntervalSince1970: 1_738_500_000)
-            try store.record(statuslineInput: Self.documentedStatuslineInput, now: seen)
+            try store.record(statuslineInput: Self.documentedStatuslineInput, account: Self.account, now: seen)
 
-            try store.record(statuslineInput: Data(#"{"session_id":"abc"}"#.utf8), now: seen.addingTimeInterval(60))
+            try store.record(statuslineInput: Data(#"{"session_id":"abc"}"#.utf8), account: Self.account, now: seen.addingTimeInterval(60))
 
-            #expect(store.reading(now: seen.addingTimeInterval(120))?.asOf == seen)
+            #expect(store.readings(now: seen.addingTimeInterval(120)).map(\.asOf) == [seen])
         }
 
         @Test func aReadingWhoseWindowHasResetIsRetired() throws {
             let (store, directory) = makeStore()
             defer { try? FileManager.default.removeItem(at: directory) }
-            try store.record(statuslineInput: Self.documentedStatuslineInput, now: Date(timeIntervalSince1970: 1_738_500_000))
+            try store.record(
+                statuslineInput: Self.documentedStatuslineInput, account: Self.account, now: Date(timeIntervalSince1970: 1_738_500_000))
 
-            #expect(store.reading(now: Date(timeIntervalSince1970: 1_738_857_601)) == nil)
+            #expect(store.readings(now: Date(timeIntervalSince1970: 1_738_857_601)).isEmpty)
+        }
+
+        @Test func aFileInTheOlderSingleReadingFormatIsReplacedByTheNextRecord() throws {
+            let (store, directory) = makeStore()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(#"{"usedPercentage":99,"resetsAt":1738857600,"recordedAt":1738500000}"#.utf8)
+                .write(to: directory.appendingPathComponent(ClaudeUsageStore.fileName))
+            let seen = Date(timeIntervalSince1970: 1_738_500_000)
+            #expect(store.readings(now: seen).isEmpty)
+
+            try store.record(statuslineInput: Self.weekly(10, resetsAt: 1_738_857_600), account: Self.account, now: seen)
+
+            #expect(store.readings(now: seen).map(\.percentLeft) == [90])
         }
 
         private static func weekly(_ used: Int, resetsAt: Int) -> Data {
@@ -214,53 +284,97 @@
             let (store, directory) = makeStore()
             defer { try? FileManager.default.removeItem(at: directory) }
             let seen = Date(timeIntervalSince1970: 1_738_500_000)
-            try store.record(statuslineInput: Self.weekly(73, resetsAt: 1_738_857_600), now: seen)
+            try store.record(statuslineInput: Self.weekly(73, resetsAt: 1_738_857_600), account: Self.account, now: seen)
 
-            try store.record(statuslineInput: Self.weekly(15, resetsAt: 1_738_857_600), now: seen.addingTimeInterval(60))
+            try store.record(statuslineInput: Self.weekly(15, resetsAt: 1_738_857_600), account: Self.account, now: seen.addingTimeInterval(60))
 
-            let reading = store.reading(now: seen.addingTimeInterval(120))
-            #expect(reading?.percentLeft == 27)
-            #expect(reading?.asOf == seen)
+            let readings = store.readings(now: seen.addingTimeInterval(120))
+            #expect(readings.map(\.percentLeft) == [27])
+            #expect(readings.map(\.asOf) == [seen])
         }
 
         @Test func aHigherOrEqualReadingForTheSameWindowReplacesIt() throws {
             let (store, directory) = makeStore()
             defer { try? FileManager.default.removeItem(at: directory) }
             let seen = Date(timeIntervalSince1970: 1_738_500_000)
-            try store.record(statuslineInput: Self.weekly(40, resetsAt: 1_738_857_600), now: seen)
+            try store.record(statuslineInput: Self.weekly(40, resetsAt: 1_738_857_600), account: Self.account, now: seen)
 
-            try store.record(statuslineInput: Self.weekly(50, resetsAt: 1_738_857_600), now: seen.addingTimeInterval(60))
-            #expect(store.reading(now: seen.addingTimeInterval(61))?.percentLeft == 50)
-            #expect(store.reading(now: seen.addingTimeInterval(61))?.asOf == seen.addingTimeInterval(60))
+            try store.record(statuslineInput: Self.weekly(50, resetsAt: 1_738_857_600), account: Self.account, now: seen.addingTimeInterval(60))
+            #expect(store.readings(now: seen.addingTimeInterval(61)).map(\.percentLeft) == [50])
+            #expect(store.readings(now: seen.addingTimeInterval(61)).map(\.asOf) == [seen.addingTimeInterval(60)])
 
-            try store.record(statuslineInput: Self.weekly(50, resetsAt: 1_738_857_600), now: seen.addingTimeInterval(120))
-            #expect(store.reading(now: seen.addingTimeInterval(121))?.asOf == seen.addingTimeInterval(120))
+            try store.record(statuslineInput: Self.weekly(50, resetsAt: 1_738_857_600), account: Self.account, now: seen.addingTimeInterval(120))
+            #expect(store.readings(now: seen.addingTimeInterval(121)).map(\.asOf) == [seen.addingTimeInterval(120)])
         }
 
         @Test func aReadingForALaterResetStartsTheNewWindowEvenWhenLower() throws {
             let (store, directory) = makeStore()
             defer { try? FileManager.default.removeItem(at: directory) }
             let seen = Date(timeIntervalSince1970: 1_738_500_000)
-            try store.record(statuslineInput: Self.weekly(73, resetsAt: 1_738_857_600), now: seen)
+            try store.record(statuslineInput: Self.weekly(73, resetsAt: 1_738_857_600), account: Self.account, now: seen)
 
-            try store.record(statuslineInput: Self.weekly(2, resetsAt: 1_739_462_400), now: seen.addingTimeInterval(60))
+            try store.record(statuslineInput: Self.weekly(2, resetsAt: 1_739_462_400), account: Self.account, now: seen.addingTimeInterval(60))
 
-            let reading = store.reading(now: seen.addingTimeInterval(120))
-            #expect(reading?.percentLeft == 98)
-            #expect(reading?.resetsAt == Date(timeIntervalSince1970: 1_739_462_400))
+            let readings = store.readings(now: seen.addingTimeInterval(120))
+            #expect(readings.map(\.percentLeft) == [98])
+            #expect(readings.map(\.resetsAt) == [Date(timeIntervalSince1970: 1_739_462_400)])
         }
 
         @Test func aReadingForAnEarlierResetIsIgnored() throws {
             let (store, directory) = makeStore()
             defer { try? FileManager.default.removeItem(at: directory) }
             let seen = Date(timeIntervalSince1970: 1_738_500_000)
-            try store.record(statuslineInput: Self.weekly(10, resetsAt: 1_739_462_400), now: seen)
+            try store.record(statuslineInput: Self.weekly(10, resetsAt: 1_739_462_400), account: Self.account, now: seen)
 
-            try store.record(statuslineInput: Self.weekly(90, resetsAt: 1_738_857_600), now: seen.addingTimeInterval(60))
+            try store.record(statuslineInput: Self.weekly(90, resetsAt: 1_738_857_600), account: Self.account, now: seen.addingTimeInterval(60))
 
-            let reading = store.reading(now: seen.addingTimeInterval(120))
-            #expect(reading?.percentLeft == 90)
-            #expect(reading?.asOf == seen)
+            let readings = store.readings(now: seen.addingTimeInterval(120))
+            #expect(readings.map(\.percentLeft) == [90])
+            #expect(readings.map(\.asOf) == [seen])
+        }
+
+        // MARK: - Claude account
+
+        private func configHome(_ files: [String: String]) throws -> URL {
+            let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("claude-home-\(UUID().uuidString)")
+            for (path, contents) in files {
+                let url = root.appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(contents.utf8).write(to: url)
+            }
+            return root
+        }
+
+        private static let configJSON = """
+            {"numStartups":3,"oauthAccount":{"accountUuid":"uuid-1","emailAddress":"one@example.com","planDisplayName":"Ultra","organizationName":"x"}}
+            """
+
+        @Test func theAccountComesFromTheConfigDirectoryWhenSetAndTheHomeFileWhenNot() throws {
+            let home = try configHome([
+                ".claude.json": Self.configJSON.replacingOccurrences(of: "uuid-1", with: "home"),
+                "alt/.claude.json": Self.configJSON.replacingOccurrences(of: "uuid-1", with: "alt"),
+            ])
+            defer { try? FileManager.default.removeItem(at: home) }
+
+            let viaDirectory = ClaudeAccount.load(environment: ["CLAUDE_CONFIG_DIR": home.appendingPathComponent("alt").path], home: home)
+            let viaHome = ClaudeAccount.load(environment: [:], home: home)
+
+            #expect(viaDirectory == ClaudeAccount(key: "alt", email: "one@example.com", plan: "Ultra"))
+            #expect(viaHome == ClaudeAccount(key: "home", email: "one@example.com", plan: "Ultra"))
+        }
+
+        @Test func aConfigWithoutAUsableAccountYieldsNoAccount() throws {
+            let home = try configHome([
+                "none/.claude.json": #"{"numStartups":3}"#,
+                "nouuid/.claude.json": #"{"oauthAccount":{"emailAddress":"a@example.com"}}"#,
+                "noemail/.claude.json": #"{"oauthAccount":{"accountUuid":"u"}}"#,
+                "broken/.claude.json": "not json",
+            ])
+            defer { try? FileManager.default.removeItem(at: home) }
+
+            for name in ["none", "nouuid", "noemail", "broken", "missing"] {
+                #expect(ClaudeAccount.load(environment: ["CLAUDE_CONFIG_DIR": home.appendingPathComponent(name).path], home: home) == nil)
+            }
         }
 
         // MARK: - Service
@@ -269,9 +383,10 @@
             let (store, directory) = makeStore()
             defer { try? FileManager.default.removeItem(at: directory) }
             let seen = Date(timeIntervalSince1970: 1_738_500_000)
-            try store.record(statuslineInput: Self.documentedStatuslineInput, now: seen)
+            try store.record(statuslineInput: Self.documentedStatuslineInput, account: Self.account, now: seen)
             let codex = FakeCodexAppServer()
             codex.rateLimitsResult = Self.capturedCodexResult
+            codex.accountResult = Self.capturedAccountResult
             let clock = Clock(seen)
             let service = AgentUsageService(claudeStore: { store }, codex: reader(codex, clock: clock), now: { clock.now })
 

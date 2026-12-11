@@ -1,7 +1,7 @@
 import Foundation
 
-/// Reads Codex's weekly limit by asking Codex itself (`codex app-server`, `account/rateLimits/read`), so
-/// Spaces never reads, refreshes or sends Codex's sign-in credentials.
+/// Reads Codex's weekly limit and the account it belongs to by asking Codex itself (`codex app-server`,
+/// `account/rateLimits/read` and `account/read`), so Spaces never reads, refreshes or sends Codex's sign-in credentials.
 ///
 /// Every read starts a server process, so the answer is cached for `cacheSeconds`, a missing answer
 /// included: a machine without Codex, or one not signed in, is asked once a minute rather than once per
@@ -36,8 +36,8 @@ public final class CodexUsageReader: @unchecked Sendable {
         self.now = now
     }
 
-    /// The current weekly reading, or nil when Codex is not installed, not signed in, or reports no weekly
-    /// window. Concurrent callers share one fetch.
+    /// The current weekly reading, or nil when Codex is not installed, not signed in, reports no weekly
+    /// window, or names no account (a line is one account, so a reading without one cannot be shown). Concurrent callers share one fetch.
     public func reading() -> AgentUsageReading? {
         lock.lock()
         defer { lock.unlock() }
@@ -55,22 +55,25 @@ public final class CodexUsageReader: @unchecked Sendable {
         guard
             let result = try? AgentHookCodexAppServer.withSession(
                 executablePath: executablePath, codexHome: codexHome, timeoutSeconds: Self.readTimeoutSeconds, launcher: launcher,
-                { try $0.readRateLimits() })
+                { (rateLimits: try $0.readRateLimits(), account: try $0.readAccount()) })
         else { return nil }
-        return Self.reading(fromRateLimitsResult: result, fetchedAt: fetchTime)
+        return Self.reading(fromRateLimitsResult: result.rateLimits, accountResult: result.account, fetchedAt: fetchTime)
     }
 
-    /// The weekly reading in an `account/rateLimits/read` result. The weekly window is the one whose
+    /// The weekly reading in an `account/rateLimits/read` result, labeled by the email in the matching
+    /// `account/read` result. The weekly window is the one whose
     /// `windowDurationMins` is a week, whichever of `primary` and `secondary` carries it: which slot holds
     /// it depends on the plan (a plan with no short window reports the week as `primary`).
-    static func reading(fromRateLimitsResult result: [String: Any], fetchedAt: Date) -> AgentUsageReading? {
-        guard let snapshot = result["rateLimits"] as? [String: Any] else { return nil }
+    static func reading(fromRateLimitsResult result: [String: Any], accountResult: [String: Any], fetchedAt: Date) -> AgentUsageReading? {
+        guard let accountKey = result["accountId"] as? String, !accountKey.isEmpty,
+            let email = (accountResult["account"] as? [String: Any])?["email"] as? String, !email.isEmpty,
+            let snapshot = result["rateLimits"] as? [String: Any] else { return nil }
         let windows = ["primary", "secondary"].compactMap { snapshot[$0] as? [String: Any] }
         guard let weekly = windows.first(where: { ($0["windowDurationMins"] as? NSNumber)?.intValue == weeklyWindowMinutes }),
             let usedPercent = (weekly["usedPercent"] as? NSNumber)?.doubleValue, let resetsAt = (weekly["resetsAt"] as? NSNumber)?.doubleValue
         else { return nil }
         return AgentUsageReading(
             agent: .codex, percentLeft: AgentUsageReading.percentLeft(usedPercent: usedPercent), resetsAt: Date(timeIntervalSince1970: resetsAt),
-            asOf: fetchedAt, accountKey: result["accountId"] as? String, planType: snapshot["planType"] as? String)
+            asOf: fetchedAt, accountKey: accountKey, accountEmail: email, planType: snapshot["planType"] as? String)
     }
 }

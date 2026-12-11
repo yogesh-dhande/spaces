@@ -1097,7 +1097,10 @@ struct AgentStatuslineCommand: ParsableCommand {
         let input = FileHandle.standardInput.readDataToEndOfFile()
         let status = try AgentStatuslineRelay.relay(
             input: input, chainedCommand: chain.flatMap(AgentStatuslineRelay.decodedChain),
-            record: { try ClaudeUsageStore.forCurrentProfile().record(statuslineInput: $0, now: Date()) })
+            record: {
+                guard let account = ClaudeAccount.load() else { return }
+                try ClaudeUsageStore.forCurrentProfile().record(statuslineInput: $0, account: account, now: Date())
+            })
         if status != 0 { throw ExitCode(status) }
     }
 }
