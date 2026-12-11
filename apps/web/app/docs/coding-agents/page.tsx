@@ -233,9 +233,9 @@ export default function CodingAgentsDocsPage() {
           estimate of when it runs out (&quot;runs out ~Thu 3:00 PM&quot;), based on how much you have
           used so far this week. A thin tick on each bar marks where the limit would be if you used it
           evenly across the week, so a bar that reaches past the tick will last until the reset. Codex is read live. Claude Code reports its limit only after a reply, so its line says when
-          the reading was taken (&quot;as of 2:14 PM&quot;), and a device you have not used lately shows
-          its last reading. Claude Code has one line per device. A Codex account used on several devices
-          shows once, listing those devices.
+          the reading was taken (&quot;as of 2:14 PM&quot;), and an account you have not used lately shows
+          its last reading. Each line is one account, named by its email with its plan underneath. An
+          account used on several devices shows once.
         </Prose>
         <Prose>
           Claude Code readings come from a status line Spaces adds when it installs Claude Code&apos;s

@@ -14,15 +14,13 @@ public struct DeviceAgentUsageReading: Sendable, Equatable {
     }
 }
 
-/// One line of the usage display: a Claude Code device, or a Codex account.
+/// One line of the usage display: one account of one agent, whatever devices it was read on.
 public struct AgentUsageEntry: Sendable, Equatable, Identifiable {
     public let id: String
     public let agent: CodingAgent
-    /// What names the line within its agent: the device for Claude Code (its readings are per device), the
-    /// plan for Codex (its readings are per account).
-    public let title: String
-    /// The devices the reading came from, sorted. More than one only for a Codex account used on several devices.
-    public let deviceNames: [String]
+    public let accountEmail: String
+    /// The plan as a title ("Ultra plan"), nil when the agent does not report one.
+    public let planTitle: String?
     public let percentLeft: Int
     public let resetsAt: Date
     public let asOf: Date
@@ -55,38 +53,35 @@ public struct AgentUsageEntry: Sendable, Equatable, Identifiable {
 
 /// Folds each device's readings into the lines a client shows, and derives what the sidebar summarizes.
 public enum AgentUsageSummary {
-    /// Readings an agent reports with an account (Codex) merge across devices into one line listing every
-    /// device, taking the freshest reading of the account. Readings without one (Claude Code) stay one
-    /// line per device. Claude Code lines come first, then Codex, each in a stable order.
+    /// One line per agent and account. Readings of the same account from several devices merge into the
+    /// one from the newest window (latest reset) with the highest use: within a window the used share
+    /// only grows, so the highest reading is the truest, and a stale device cannot pull it back. Claude
+    /// Code lines come first, then Codex, each by email.
     public static func entries(from readings: [DeviceAgentUsageReading]) -> [AgentUsageEntry] {
-        var entries: [AgentUsageEntry] = []
-        var accountGroups: [String: [DeviceAgentUsageReading]] = [:]
-        var accountOrder: [String] = []
-        for item in readings {
-            if let accountKey = item.reading.accountKey {
-                let key = "\(item.reading.agent.rawValue):\(accountKey)"
-                if accountGroups[key] == nil { accountOrder.append(key) }
-                accountGroups[key, default: []].append(item)
-            } else {
-                let reading = item.reading
-                entries.append(
-                    AgentUsageEntry(
-                        id: "\(reading.agent.rawValue):device:\(item.deviceID)", agent: reading.agent, title: item.deviceName,
-                        deviceNames: [item.deviceName], percentLeft: reading.percentLeft, resetsAt: reading.resetsAt, asOf: reading.asOf))
-            }
+        var groups: [String: AgentUsageReading] = [:]
+        for item in readings.map(\.reading) {
+            let key = "\(item.agent.rawValue):\(item.accountKey)"
+            if let current = groups[key], !supersedes(item, current) { continue }
+            groups[key] = item
         }
-        for key in accountOrder {
-            guard let group = accountGroups[key], let freshest = group.max(by: { $0.reading.asOf < $1.reading.asOf })?.reading else { continue }
-            entries.append(
-                AgentUsageEntry(
-                    id: "account:\(key)", agent: freshest.agent, title: planTitle(freshest.planType),
-                    deviceNames: Array(Set(group.map(\.deviceName))).sorted { $0.localizedStandardCompare($1) == .orderedAscending },
-                    percentLeft: freshest.percentLeft, resetsAt: freshest.resetsAt, asOf: freshest.asOf))
-        }
-        return entries.sorted { lhs, rhs in
+        return groups.map { key, reading in
+            AgentUsageEntry(
+                id: key, agent: reading.agent, accountEmail: reading.accountEmail, planTitle: planTitle(reading.planType),
+                percentLeft: reading.percentLeft, resetsAt: reading.resetsAt, asOf: reading.asOf)
+        }.sorted { lhs, rhs in
             if lhs.agent != rhs.agent { return lhs.agent == .claudeCode }
-            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            let order = lhs.accountEmail.localizedStandardCompare(rhs.accountEmail)
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
         }
+    }
+
+    /// Whether `candidate` is the truer reading of its account than `current`: a later window wins, within
+    /// one window the lower percent left (higher use) does, and for equal readings the later `asOf` does,
+    /// since `asOf` anchors the pace tick and the run-out estimate and must not depend on arrival order.
+    private static func supersedes(_ candidate: AgentUsageReading, _ current: AgentUsageReading) -> Bool {
+        if candidate.resetsAt != current.resetsAt { return candidate.resetsAt > current.resetsAt }
+        if candidate.percentLeft != current.percentLeft { return candidate.percentLeft < current.percentLeft }
+        return candidate.asOf > current.asOf
     }
 
     /// A reading this low is shown in the warning color.
@@ -94,9 +89,9 @@ public enum AgentUsageSummary {
 
     public static func isLow(percentLeft: Int) -> Bool { percentLeft <= lowPercentLeft }
 
-    /// "Pro plan" for `pro`, "Pro Lite plan" for `prolite`; "Account" when the agent does not say.
-    public static func planTitle(_ planType: String?) -> String {
-        guard let planType, !planType.isEmpty else { return "Account" }
+    /// "Pro plan" for `pro`, "Pro Lite plan" for `prolite`, "Ultra plan" for "Ultra"; nil when the agent does not say.
+    public static func planTitle(_ planType: String?) -> String? {
+        guard let planType, !planType.isEmpty else { return nil }
         let name = planType.lowercased() == "prolite" ? "Pro Lite" : planType.prefix(1).uppercased() + planType.dropFirst()
         return "\(name) plan"
     }
@@ -128,12 +123,12 @@ public enum AgentUsageSummary {
         return parts.joined(separator: " · ")
     }
 
-    /// `detailText` with a Codex account's devices first ("MacBook Pro, devbox · resets Mon 8:00 AM"), so
-    /// two accounts on the same plan stay apart where the devices are not shown on their own line.
-    public static func detailTextWithDevices(for entry: AgentUsageEntry, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+    /// `detailText` with the plan first when there is one ("Ultra plan · resets Fri 12:00 PM · as of 9:46 PM"),
+    /// for a client that has no separate line for it.
+    public static func detailTextWithPlan(for entry: AgentUsageEntry, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
         let detail = detailText(for: entry, locale: locale, timeZone: timeZone)
-        guard entry.agent == .codex else { return detail }
-        return "\(entry.deviceNames.joined(separator: ", ")) · \(detail)"
+        guard let planTitle = entry.planTitle else { return detail }
+        return "\(planTitle) · \(detail)"
     }
 
     private static func format(_ date: Date, weekday: Bool, locale: Locale, timeZone: TimeZone) -> String {

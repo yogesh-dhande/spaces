@@ -8,20 +8,24 @@ import spacesterminalcore
 /// The Usage pane at the widths a real window gives it: its rows must keep the bar, keep every label
 /// inside its row, line up across rows, and wrap the times rather than cut them off.
 @MainActor @Suite struct UsagePaneViewLayoutTests {
-    /// A Friday-noon reset with the reading taken half a week earlier, so both estimates land before it.
-    private nonisolated static let resets = Date(timeIntervalSince1970: 1_799_971_200 + 12 * 3_600)
+    /// A Friday reset at local noon with the reading taken half a week earlier (local midnight), so both
+    /// estimates land before it and the detail text is as wide as a time can be ("12:00 PM", "12:00 AM")
+    /// in any time zone.
+    private nonisolated static let resets = Calendar.current.date(
+        bySettingHour: 12, minute: 0, second: 0, of: Date(timeIntervalSince1970: 1_799_971_200 + 12 * 3_600))!
     private nonisolated static let asOf = resets.addingTimeInterval(-3.5 * 86_400)
 
     static var entries: [AgentUsageEntry] {
-        func reading(_ device: String, _ agent: CodingAgent, percent: Int, account: String? = nil) -> DeviceAgentUsageReading {
+        func reading(_ device: String, _ agent: CodingAgent, percent: Int, account: String, email: String) -> DeviceAgentUsageReading {
             DeviceAgentUsageReading(
                 deviceID: device, deviceName: device,
                 reading: AgentUsageReading(
-                    agent: agent, percentLeft: percent, resetsAt: resets, asOf: asOf, accountKey: account, planType: account == nil ? nil : "pro"))
+                    agent: agent, percentLeft: percent, resetsAt: resets, asOf: asOf, accountKey: account, accountEmail: email, planType: "pro"))
         }
         return AgentUsageSummary.entries(from: [
-            reading("MacBook Pro", .claudeCode, percent: 25), reading("devbox", .codex, percent: 40, account: "acct"),
-            reading("MacBook Pro", .codex, percent: 40, account: "acct"),
+            reading("MacBook Pro", .claudeCode, percent: 25, account: "claude-acct", email: "someone.with.a.long.address@example.com"),
+            reading("devbox", .codex, percent: 40, account: "acct", email: "dev@example.com"),
+            reading("MacBook Pro", .codex, percent: 40, account: "acct", email: "dev@example.com"),
         ])
     }
 
@@ -102,11 +106,15 @@ import spacesterminalcore
             $0.stringValue.hasPrefix("runs out") || $0.stringValue.hasPrefix("resets")
         }
         #expect(details.count == 4)
-        let lineHeight = ("Ag" as NSString).size(withAttributes: [.font: details[0].font as Any]).height
         var wrapped = 0
-        for label in details where Self.textWidth(label) > label.frame.width {
-            #expect(label.frame.height > lineHeight * 1.5, "\(label.stringValue) did not wrap")
-            wrapped += 1
+        for label in details {
+            // The cell wraps inside its frame minus the text field's own 2 pt padding per side.
+            let needed = (label.stringValue as NSString).boundingRect(
+                with: NSSize(width: label.frame.width - 4, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: label.font as Any]
+            ).height
+            #expect(needed <= label.frame.height + 0.5, "\(label.stringValue) is clipped: needs \(needed) pt, has \(label.frame.height)")
+            if Self.textWidth(label) > label.frame.width { wrapped += 1 }
         }
         #expect(wrapped > 0, "nothing was narrow enough to wrap")
     }

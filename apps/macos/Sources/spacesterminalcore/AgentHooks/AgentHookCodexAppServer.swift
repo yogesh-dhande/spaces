@@ -137,6 +137,10 @@ final class AgentHookCodexAppServer {
     /// ChatGPT account is signed in.
     func readRateLimits() throws -> [String: Any] { try request("account/rateLimits/read", params: [:]) }
 
+    /// The signed-in account as `account/read` reports it (`account.email`, `account.planType`). The token
+    /// is never refreshed for this read.
+    func readAccount() throws -> [String: Any] { try request("account/read", params: ["refreshToken": false]) }
+
     // MARK: - JSON-RPC
 
     private func request(_ method: String, params: [String: Any]) throws -> [String: Any] {

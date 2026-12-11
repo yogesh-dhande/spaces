@@ -16,5 +16,5 @@ public final class AgentUsageService: Sendable {
         self.now = now
     }
 
-    public func readings() -> [AgentUsageReading] { [claudeStore()?.reading(now: now()), codex.reading()].compactMap { $0 } }
+    public func readings() -> [AgentUsageReading] { (claudeStore()?.readings(now: now()) ?? []) + [codex.reading()].compactMap { $0 } }
 }
